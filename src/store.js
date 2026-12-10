@@ -14,7 +14,7 @@ const FILE = path.join(DATA_DIR, 'store.json');
 
 let db = blank();
 function blank() {
-  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboLive: null, uploads: [] };
+  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboBalance: null, qboCashFlow: null, qboLive: null, uploads: [] };
 }
 
 export async function loadStore() {
@@ -48,6 +48,8 @@ export async function applyImport(parsed, filename) {
   if (parsed.payments) merge('payments', parsed.payments);
   if (parsed.expenses) merge('expenses', parsed.expenses);
   if (parsed.pnl) db.qboPnl = { ...parsed.pnl, source: 'upload', updatedAt: new Date().toISOString() };
+  if (parsed.balance) db.qboBalance = { ...parsed.balance, source: 'upload', updatedAt: new Date().toISOString() };
+  if (parsed.cashflow) db.qboCashFlow = { ...parsed.cashflow, source: 'upload', updatedAt: new Date().toISOString() };
   if (parsed.aging) db.qboAging = { ...parsed.aging, source: 'upload', updatedAt: new Date().toISOString() };
   const list = parsed.invoices || parsed.payments || parsed.expenses || [];
   const dates = list.map(r => r.date).filter(Boolean).sort();

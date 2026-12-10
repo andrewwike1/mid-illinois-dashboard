@@ -207,18 +207,23 @@ function monthTable(months) {
 }
 
 function renderBooks() {
-  const b = D.books, el = document.getElementById('p-books');
-  if (!b) { el.innerHTML = `<div class="card"><h2>Financials (QuickBooks)</h2><p class="sub">The full books: income, cost of goods sold, expenses and net income by month.</p>
-    <div class="note">No QuickBooks data yet. Either connect QuickBooks on the <a href="#data" style="color:#fff">Data</a> page, or upload a QuickBooks <b>Profit and Loss</b> report with <b>Display columns by: Months</b>, exported to Excel.</div></div>`; return; }
+  const el = document.getElementById('p-books');
+  el.innerHTML = pnlSection(D.books) + balanceSection(D.booksBalance) + cashFlowSection(D.booksCashFlow, D.booksBalance);
+}
+const srcTag = x => `<span class="tag">${x.source === 'live' ? 'QuickBooks, live' : 'QuickBooks upload'}</span>`;
+
+function pnlSection(b) {
+  if (!b) return `<div class="card"><h2>Profit and loss (QuickBooks)</h2><p class="sub">The full books: income, cost of goods sold, expenses and net income by month.</p>
+    <div class="note">Not loaded. Either connect QuickBooks on the <a href="#data" style="color:#fff">Data</a> page, or upload a QuickBooks <b>Profit and Loss</b> report with <b>Display columns by: Months</b>, exported to Excel.</div></div>`;
   const months = b.months.slice(-12), t = b.totals;
   const row = (label, key, bold) => t[key] ? `<tr class="${bold ? 'total' : ''}"><td>${label}</td>${months.map(m => `<td class="num">${usd(t[key][m])}</td>`).join('')}<td class="num">${usd(months.reduce((s, m) => s + (t[key][m] || 0), 0))}</td></tr>` : '';
   const sec = s => b.accounts.filter(a => a.section === s);
   const acctRows = s => sec(s).map(a => `<tr><td style="padding-left:20px;color:var(--text2)">${esc(a.account)}</td>${months.map(m => `<td class="num" style="color:var(--text2)">${usd(a.values[m])}</td>`).join('')}<td class="num" style="color:var(--text2)">${usd(months.reduce((x, m) => x + (a.values[m] || 0), 0))}</td></tr>`).join('');
   const inc = months.map(m => t.income?.[m] ?? null), net = months.map(m => t.netIncome?.[m] ?? null);
   const margin = months.map((m, i) => inc[i] ? (net[i] / inc[i]) * 100 : null);
-  el.innerHTML = `
+  return `
     <div class="card">
-      <h2>Income by month <span class="tag">${b.source === 'live' ? 'QuickBooks, live' : 'QuickBooks upload'}</span></h2>
+      <h2>Income by month ${srcTag(b)}</h2>
       <p class="sub">Updated ${new Date(b.updatedAt).toLocaleString()}. These are the books of record; Docket numbers on the Overview are operational and may differ slightly.</p>
       ${columns({ cats: months.map(m => ({ label: monthName(m) })), series: [{ color: css('--s-revenue'), values: inc }],
         fmtTip: i => `<b>${monthName(months[i], true)}</b><br>Income ${usd(inc[i])}<br>Net income ${usd(net[i])}${margin[i] != null ? ` (${Math.round(margin[i])}%)` : ''}` })}
@@ -237,6 +242,76 @@ function renderBooks() {
         ${row('Net income', 'netIncome', true)}
         <tr><td>Net margin</td>${margin.map(v => `<td class="num">${v == null ? '—' : Math.round(v) + '%'}</td>`).join('')}<td></td></tr>
       </table></div>
+    </div>`;
+}
+
+// Balance sheet: what the business owns and owes on one date.
+function balanceSection(bs) {
+  if (!bs) return `<div class="card"><h2>Balance sheet (QuickBooks)</h2><p class="sub">What the business owns and owes on a date.</p>
+    <div class="note">Not loaded. Connect QuickBooks, or upload a QuickBooks <b>Balance Sheet</b> report exported to Excel on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`;
+  const t = bs.totals, cash = t['bank accounts'], liab = t.liabilities ?? 0, eq = t.equity;
+  const de = eq > 0 ? liab / eq : null;
+  const asOf = bs.asOf ? new Date(bs.asOf + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : null;
+  const rows = bs.lines.map(x => {
+    const pad = `padding-left:${8 + x.depth * 18}px`;
+    if (x.kind === 'header') return `<tr><td style="${pad};font-weight:650;${x.depth === 0 ? 'padding-top:14px' : ''}">${esc(x.label)}</td><td></td></tr>`;
+    if (x.kind === 'total') return `<tr class="total"><td style="${pad}">${esc(x.label)}</td><td class="num">${usdc(x.amount)}</td></tr>`;
+    return `<tr><td style="${pad};color:var(--text2)">${esc(x.label)}</td><td class="num" style="color:var(--text2)">${x.amount == null ? '' : usdc(x.amount)}</td></tr>`;
+  }).join('');
+  const balanced = t.assets != null && t['liabilities and equity'] != null && Math.abs(t.assets - t['liabilities and equity']) < 0.01;
+  return `
+    <div class="card">
+      <h2>Balance sheet ${srcTag(bs)}</h2>
+      <p class="sub">${asOf ? `As of ${asOf}. ` : ''}Updated ${new Date(bs.updatedAt).toLocaleString()}.${balanced ? '' : ' <span class="bad">Assets and liabilities plus equity don\'t match: check the report.</span>'}</p>
+      <div class="grid tiles" style="margin-bottom:14px">
+        ${tile(usd(cash), 'Cash in the bank', '')}
+        ${tile(usd(t.assets), 'Total assets', t['fixed assets'] != null ? `${usd(t['fixed assets'])} in equipment and other fixed assets` : '')}
+        ${tile(usd(t.liabilities), 'Total liabilities', t['long-term liabilities'] != null ? `${usd(t['long-term liabilities'])} long-term (loans)` : '')}
+        ${tile(usd(eq), 'Equity', de != null ? `Debt to equity ${de.toFixed(1)}×` : '')}
+      </div>
+      <div style="overflow-x:auto"><table style="max-width:640px"><tr><th>Account</th><th class="num">Balance</th></tr>${rows}</table></div>
+    </div>`;
+}
+
+// Statement of cash flows by month, with month-end cash. Month-end cash needs a starting
+// balance: the report's "Cash at beginning of period" row if it has one, otherwise worked back
+// from the balance sheet's bank balance (when both run to the same date).
+function cashFlowSection(cf, bs) {
+  if (!cf) return `<div class="card"><h2>Cash flow (QuickBooks)</h2><p class="sub">Where cash came from and went, by month.</p>
+    <div class="note">Not loaded. Connect QuickBooks, or upload a QuickBooks <b>Statement of Cash Flows</b> with <b>Display columns by: Months</b>, exported to Excel, on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`;
+  const t = cf.totals, all = cf.months;
+  const active = m => [t.operating, t.investing, t.financing, t.netChange].some(x => x && Math.abs(x[m] || 0) > 0.005);
+  let first = all.findIndex(active); if (first < 0) first = 0;
+  const months = all.slice(Math.max(first, all.length - 12));
+  const net = m => t.netChange?.[m] ?? 0;
+  let start = t.cashBegin?.[all[0]];
+  const bsCash = bs?.totals?.['bank accounts'];
+  const lastM = all.at(-1);
+  if (start == null && bsCash != null && bs.asOf && bs.asOf.slice(0, 7) === lastM) start = bsCash - all.reduce((x, m) => x + net(m), 0);
+  const endCash = {};
+  if (start != null) { let c = start; for (const m of all) { c += net(m); endCash[m] = c; } }
+  const hasCash = start != null;
+  const tot = vals => months.reduce((x, m) => x + (vals?.[m] || 0), 0);
+  const row = (label, vals, cls, style) => `<tr class="${cls || ''}"><td style="${style || ''}">${label}</td>${months.map(m => `<td class="num">${usd(vals?.[m])}</td>`).join('')}<td class="num">${usd(tot(vals))}</td></tr>`;
+  const lineRows = sec => cf.lines.filter(l => l.section === sec).map(l => row(esc(l.label), l.values, '', 'padding-left:20px;color:var(--text2)')).join('');
+  const sec = (label, key) => `<tr><td colspan="${months.length + 2}" style="font-weight:650;padding-top:12px">${label}</td></tr>${lineRows(key)}${row(`Net cash from ${label.toLowerCase()}`, t[key], 'total')}`;
+  const partial = lastM === new Date().toISOString().slice(0, 7);
+  return `
+    <div class="card">
+      <h2>Cash flow ${srcTag(cf)}</h2>
+      <p class="sub">Where cash came from and went, by month. Operating is the business itself; investing is equipment and other long-term purchases; financing is loans, owner money and transfers. Updated ${new Date(cf.updatedAt).toLocaleString()}.</p>
+      ${hasCash ? `<h3 style="font-size:13px;margin:4px 0 6px">Cash at the end of each month</h3>
+      ${columns({ cats: months.map(m => ({ label: monthName(m) })), series: [{ color: css('--s-collected'), values: months.map(m => endCash[m]) }],
+        fmtTip: i => { const m = months[i]; return `<b>${monthName(m, true)}${partial && m === lastM ? ' (so far)' : ''}</b><br>Cash at month end ${usd(endCash[m])}<br>Change ${usd(net(m))}<br>Operating ${usd(t.operating?.[m])}<br>Investing ${usd(t.investing?.[m])}<br>Financing ${usd(t.financing?.[m])}`; } })}` : ''}
+      <div style="overflow-x:auto;margin-top:10px"><table>
+        <tr><th>Activity</th>${months.map(m => `<th class="num">${monthName(m)}${partial && m === lastM ? '*' : ''}</th>`).join('')}<th class="num">Total</th></tr>
+        ${sec('Operating activities', 'operating')}
+        ${sec('Investing activities', 'investing')}
+        ${sec('Financing activities', 'financing')}
+        ${row('Net change in cash', t.netChange, 'total')}
+        ${hasCash ? `<tr><td>Cash at month end</td>${months.map(m => `<td class="num">${usd(endCash[m])}</td>`).join('')}<td></td></tr>` : ''}
+      </table></div>
+      ${partial ? `<p class="sub" style="margin-top:8px">* ${monthName(lastM, true)} so far.</p>` : ''}
     </div>`;
 }
 
@@ -333,6 +408,8 @@ function renderData() {
         <li><b>Docket → Reports → Expenses</b>: same date range.</li>
         <li><b>QuickBooks → Reports → Profit and Loss</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once QuickBooks is connected.)</li>
         <li><b>QuickBooks → Reports → A/R Aging Summary</b>: Export to Excel. (Skip once connected.)</li>
+        <li><b>QuickBooks → Reports → Balance Sheet</b>: set the date, Export to Excel. (Skip once connected.)</li>
+        <li><b>QuickBooks → Reports → Statement of Cash Flows</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once connected.)</li>
       </ol>
     </div>
     <div class="card">
@@ -340,7 +417,9 @@ function renderData() {
       <table><tr><th style="width:160px">Docket invoices</th><td>${chips(c.invoiceMonths)}</td></tr>
         <tr><th>Docket payments</th><td>${chips(c.paymentMonths)}</td></tr>
         <tr><th>Docket expenses</th><td>${chips(c.expenseMonths)}</td></tr>
-        <tr><th>QuickBooks P&amp;L</th><td>${D.books ? `${chips(D.books.months)} <span class="tag">${D.books.source === 'live' ? 'live' : 'upload'}</span>` : '<span style="color:var(--muted)">none</span>'}</td></tr></table>
+        <tr><th>QuickBooks P&amp;L</th><td>${D.books ? `${chips(D.books.months)} <span class="tag">${D.books.source === 'live' ? 'live' : 'upload'}</span>` : '<span style="color:var(--muted)">none</span>'}</td></tr>
+        <tr><th>QuickBooks balance sheet</th><td>${D.booksBalance ? `as of ${esc(D.booksBalance.asOf || '?')} <span class="tag">${D.booksBalance.source === 'live' ? 'live' : 'upload'}</span>` : '<span style="color:var(--muted)">none</span>'}</td></tr>
+        <tr><th>QuickBooks cash flow</th><td>${D.booksCashFlow ? `${chips(D.booksCashFlow.months)} <span class="tag">${D.booksCashFlow.source === 'live' ? 'live' : 'upload'}</span>` : '<span style="color:var(--muted)">none</span>'}</td></tr></table>
     </div>
     <div class="card">
       <h2>QuickBooks connection</h2>

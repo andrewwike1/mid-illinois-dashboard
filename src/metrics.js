@@ -182,6 +182,8 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
       missingInvoiceMonths: months.filter(m => !invMonths.has(m)),
     },
     books: db.qboLive?.pnl ? { ...db.qboLive.pnl, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboPnl,
+    booksBalance: db.qboLive?.balance ? { ...db.qboLive.balance, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboBalance,
+    booksCashFlow: db.qboLive?.cashflow ? { ...db.qboLive.cashflow, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboCashFlow,
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
     uploads: db.uploads.slice(0, 20),
   };

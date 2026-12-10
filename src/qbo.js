@@ -6,13 +6,14 @@
 // in data/qbo-token.json on the volume; Intuit rotates it on every refresh and it
 // lapses after 100 days without use, so the app refreshes the reports every few hours.
 //
-// Read-only: only reports are requested (Profit and Loss, A/R Aging Summary).
+// Read-only: only reports are requested (Profit and Loss, Balance Sheet, Statement of
+// Cash Flows, A/R Aging Summary).
 
 import { promises as fs } from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { parseQboPnlRows, parseQboAgingRows } from './importers.js';
+import { parseQboPnlRows, parseQboAgingRows, parseQboBalanceRows, parseQboCashFlowRows } from './importers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -126,5 +127,9 @@ export async function fetchLiveReports(today = new Date()) {
   const pnl = parseQboPnlRows(reportToRows(pnlRep));
   const aging = parseQboAgingRows(reportToRows(agingRep));
   if (!pnl) throw new Error('Couldn\'t read the QuickBooks Profit and Loss report.');
-  return { pnl, aging: aging ? { ...aging, asOf: end } : null, updatedAt: new Date().toISOString() };
+  // The balance sheet and cash flow are extras: if either fails, keep the P&L and aging.
+  const optional = async (name, params, parse) => { try { return parse(reportToRows(await report(name, params))); } catch (err) { console.error(`[QBO] ${name}:`, err.message); return null; } };
+  const balance = await optional('BalanceSheet', { start_date: end, end_date: end, accounting_method: 'Accrual' }, parseQboBalanceRows);
+  const cashflow = await optional('CashFlow', { start_date: `${y - 1}-01-01`, end_date: end, summarize_column_by: 'Month' }, parseQboCashFlowRows);
+  return { pnl, aging: aging ? { ...aging, asOf: end } : null, balance: balance ? { ...balance, asOf: end } : null, cashflow, updatedAt: new Date().toISOString() };
 }

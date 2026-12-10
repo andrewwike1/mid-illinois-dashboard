@@ -7,6 +7,8 @@
 //   Docket reconciliation workbook    → invoices (its "YTD Invoice Detail" sheet)
 //   QuickBooks "Profit and Loss"      → monthly P&L (books)
 //   QuickBooks "A/R Aging Summary"    → receivables by customer and age
+//   QuickBooks "Balance Sheet"        → assets, liabilities and equity on a date
+//   QuickBooks "Statement of Cash Flows" → cash in and out by month
 //
 // Each parser returns plain records; store.js merges them so re-uploading a period
 // updates it instead of double-counting.
@@ -217,15 +219,21 @@ const TOTALS = {
   'total other expenses': 'otherExpenses', 'net other income': 'netOther', 'net income': 'netIncome',
 };
 
-// Profit and Loss with one column per month (QuickBooks: "Display columns by: Months").
-export function parseQboPnlRows(rows) {
-  // The header row has months past column A. The report's date line ("January 1 - December 10, 2026")
-  // sits in column A, so it isn't mistaken for the header; take the row with the most month columns.
+// The header row of a by-month report has months past column A. The report's date line
+// ("January 1 - December 10, 2026") sits in column A, so it isn't mistaken for the header;
+// take the row with the most month columns.
+function monthHeader(rows) {
   let h = -1, months = [];
   for (let i = 0; i < Math.min(rows.length, 12); i++) {
     const ks = (rows[i] || []).map((c, j) => ({ j, k: j > 0 ? monthKey(c) : null })).filter(x => x.k);
     if (ks.length > months.length) { h = i; months = ks; }
   }
+  return { h, months };
+}
+
+// Profit and Loss with one column per month (QuickBooks: "Display columns by: Months").
+export function parseQboPnlRows(rows) {
+  const { h, months } = monthHeader(rows);
   if (h < 0) return null;
   const totals = {}, accounts = [];
   let section = null;
@@ -249,6 +257,85 @@ function parseQboPnl(rows, sheetText) {
   const pnl = parseQboPnlRows(rows);
   if (!pnl || !pnl.months.length) return null;
   return { kind: 'qbo-pnl', label: 'QuickBooks — Profit and Loss', pnl };
+}
+
+// Balance Sheet as of one date (QuickBooks: "Display columns by: Total only"). Rows keep
+// their order and nesting: a section header is a row with no amount that a later
+// "Total <section>" row closes, which is how QuickBooks lays out both the export and the API.
+// With several columns (balance by month), the last one is used.
+export function parseQboBalanceRows(rows) {
+  let h = -1;
+  for (let i = 0; i < Math.min(rows.length, 12); i++) {
+    const r = rows[i] || [];
+    if (r.slice(1).some(c => typeof c === 'string' && norm(c))) { h = i; break; }
+  }
+  if (h < 0) return null;
+  let col = -1;
+  rows[h].forEach((c, j) => { if (j > 0 && norm(c)) col = j; });
+  const data = rows.slice(h + 1).filter(r => norm(r?.[0]));
+  const closers = new Set(data.map(r => low(r[0])).filter(l => l.startsWith('total ')).map(l => l.slice(6)));
+  const stack = [], lines = [], totals = {};
+  for (const r of data) {
+    const label = norm(r[0]), l = label.toLowerCase();
+    const blank = r[col] == null || r[col] === '';
+    const amount = blank ? null : toNumber(r[col]);
+    if (blank && closers.has(l)) { lines.push({ kind: 'header', label, depth: stack.length }); stack.push(l); continue; }
+    if (l.startsWith('total ')) {
+      if (stack.at(-1) === l.slice(6)) stack.pop();
+      lines.push({ kind: 'total', label, amount, depth: stack.length });
+      totals[l.slice(6)] = amount;
+      continue;
+    }
+    lines.push({ kind: 'account', label, amount, depth: stack.length });
+  }
+  if (!lines.length || totals.assets == null) return null;
+  return { lines, totals, column: norm(rows[h][col]) };
+}
+
+function parseQboBalance(rows, sheetText) {
+  if (!/balance sheet/i.test(sheetText)) return null;
+  const balance = parseQboBalanceRows(rows);
+  if (!balance) return null;
+  const asOf = toISODate((sheetText.match(/as of ([a-z]+ \d{1,2},? \d{4})/i) || [])[1]) || toISODate(balance.column);
+  return { kind: 'qbo-balance', label: 'QuickBooks — Balance Sheet', balance: { ...balance, asOf } };
+}
+
+// Statement of Cash Flows with one column per month. Lines are kept by section
+// (operating, investing, financing); the net-cash rows become totals.
+const CF_SECTION = [[/operating activities/, 'operating'], [/investing activities/, 'investing'], [/financing activities/, 'financing']];
+const CF_TOTALS = [
+  [/^net cash (provided|used) by operating/, 'operating'], [/^net cash (provided|used) by investing/, 'investing'],
+  [/^net cash (provided|used) by financing/, 'financing'],
+  [/^net cash (increase|decrease)|^net (increase|decrease|change) in cash/, 'netChange'],
+  [/^cash at beginning of period/, 'cashBegin'], [/^cash at end of period/, 'cashEnd'],
+];
+export function parseQboCashFlowRows(rows) {
+  const { h, months } = monthHeader(rows);
+  if (h < 0) return null;
+  const totals = {}, lines = [];
+  let section = null;
+  for (const r of rows.slice(h + 1)) {
+    const label = norm(r?.[0]);
+    if (!label) continue;
+    const l = label.toLowerCase();
+    const vals = Object.fromEntries(months.map(({ j, k }) => [k, toNumber(r[j])]));
+    const hasNums = months.some(({ j }) => r[j] != null && r[j] !== '');
+    const tot = CF_TOTALS.find(([re]) => re.test(l));
+    if (tot) { totals[tot[1]] = vals; continue; }
+    const sec = CF_SECTION.find(([re]) => re.test(l));
+    if (sec && !hasNums) { section = sec[1]; continue; }
+    if (/^total /.test(l) || !hasNums) continue;
+    lines.push({ section: section || 'operating', label, values: vals });
+  }
+  if (!totals.netChange && !lines.length) return null;
+  return { months: months.map(m => m.k), totals, lines };
+}
+
+function parseQboCashFlow(rows, sheetText) {
+  if (!/cash flows?/i.test(sheetText)) return null;
+  const cashflow = parseQboCashFlowRows(rows);
+  if (!cashflow || !cashflow.months.length) return null;
+  return { kind: 'qbo-cashflow', label: 'QuickBooks — Statement of Cash Flows', cashflow };
 }
 
 // A/R Aging Summary: Customer | Current | 1 - 30 | 31 - 60 | 61 - 90 | 91 and over | Total
@@ -292,7 +379,7 @@ export function parseUpload(buffer, filename) {
   if (recon) return recon;
   for (const { rows } of sheets) {
     const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
-    const found = parseQboPnl(rows, top) || parseQboAging(rows, top)
+    const found = parseQboPnl(rows, top) || parseQboBalance(rows, top) || parseQboCashFlow(rows, top) || parseQboAging(rows, top)
       || parseDocketSales(rows) || parseDocketPayments(rows) || parseDocketExpenses(rows);
     if (found) return found;
   }
