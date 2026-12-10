@@ -1,0 +1,261 @@
+// Reads the exports Mid-Illinois Dumpster already pulls, and works out which is which
+// from the column headers, so staff can drop in any mix of files:
+//
+//   Docket  "Sales by Invoice"        → invoices (totals, payments, open balances)
+//   Docket  "Payments and Refunds"    → payments
+//   Docket  expense report            → expenses
+//   QuickBooks "Profit and Loss"      → monthly P&L (books)
+//   QuickBooks "A/R Aging Summary"    → receivables by customer and age
+//
+// Each parser returns plain records; store.js merges them so re-uploading a period
+// updates it instead of double-counting.
+
+import * as XLSX from 'xlsx';
+
+const norm = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+const low = s => norm(s).toLowerCase();
+
+export function toNumber(v) {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  let s = String(v).trim();
+  const neg = /^\(.*\)$/.test(s) || /^-/.test(s);
+  s = s.replace(/[()$,\s-]/g, '');
+  const n = parseFloat(s);
+  return isFinite(n) ? (neg ? -n : n) : 0;
+}
+
+// Dates arrive as JS Dates (xlsx), Excel serials, ISO text or US m/d/yyyy text.
+export function toISODate(v) {
+  if (v == null || v === '') return null;
+  // Local calendar date (on the server TZ is UTC, matching how SheetJS builds the Date).
+  if (v instanceof Date && !isNaN(v)) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+  if (typeof v === 'number' && v > 20000 && v < 80000) {
+    const d = XLSX.SSF.parse_date_code(v);
+    return d ? `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}` : null;
+  }
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
+  const d = new Date(s);
+  return isNaN(d) ? null : d.toISOString().slice(0, 10);
+}
+
+// Every sheet as an array of row arrays (blank cells → null).
+export function readWorkbook(buffer, filename = '') {
+  const wb = XLSX.read(buffer, { type: 'buffer', cellDates: true, raw: /\.csv$/i.test(filename) ? false : undefined });
+  return wb.SheetNames.map(name => ({
+    name,
+    rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true, blankrows: false }),
+  }));
+}
+
+// The first row (within the top 15) holding all the required headers.
+function findHeader(rows, required) {
+  for (let i = 0; i < Math.min(rows.length, 15); i++) {
+    const cells = (rows[i] || []).map(low);
+    if (required.every(r => cells.some(c => c === r || c.startsWith(r + ' (') || c.startsWith(r + ' $')))) return i;
+  }
+  return -1;
+}
+function records(rows, headerIdx) {
+  const head = rows[headerIdx].map(low);
+  const col = name => head.findIndex(h => h === name || h.startsWith(name + ' (') || h.startsWith(name + ' $'));
+  return { col, data: rows.slice(headerIdx + 1).filter(r => r && r.some(c => c != null && c !== '')) };
+}
+
+// ── Docket ───────────────────────────────────────────────────────────
+
+const firstLine = s => norm(String(s ?? '').split('\n')[0]);
+
+// "1 Quantity: 15 Yard Dumpster - Drop Off - 405 Day Rate" → item + category
+export function serviceLines(details) {
+  return String(details || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const m = l.match(/^([\d.]+)\s*Quantity:\s*(.+)$/i);
+    const qty = m ? toNumber(m[1]) : 1;
+    const item = norm(m ? m[2] : l).replace(/\s*-\s*[\d.]+(\s*Day Rate)?\s*$/i, '');
+    return { qty, item, category: serviceCategory(item) };
+  });
+}
+export function serviceCategory(item) {
+  const s = low(item);
+  if (/exchange|swap|dump\s*&\s*return|dump and return/.test(s)) return 'Exchange';
+  if (/overweight|over weight|tonnage|\bton\b/.test(s)) return 'Overweight';
+  if (/fuel/.test(s)) return 'Fuel fee';
+  if (/convenience/.test(s)) return 'Convenience fee';
+  if (/mattress|tire|appliance|extra item|surcharge/.test(s)) return 'Item fees';
+  if (/extra day|additional day|per day|extension/.test(s)) return 'Extra days';
+  if (/drop|dumpster|yard|day dump|rolloff|roll off|dupster/.test(s)) return 'Rental (drop-off)';
+  return 'Other';
+}
+export function dumpsterSize(item) {
+  const m = low(item).match(/(\d+)\s*(yard|yd)/);
+  return m ? `${m[1]} yard` : null;
+}
+
+function parseDocketSales(rows) {
+  const h = findHeader(rows, ['invoice', 'invoice date', 'total', 'balance']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const c = { id: col('invoice id'), inv: col('invoice'), date: col('invoice date'), client: col('client'), addr: col('service address'),
+    details: col('details'), sub: col('subtotal'), conv: col('convenience fees'), fuel: col('fuel surcharges'), tax: col('taxes'),
+    total: col('total'), paid: col('payment'), bal: col('balance') };
+  const invoices = data.map(r => {
+    const number = norm(r[c.inv]).replace(/^#/, '');
+    const date = toISODate(r[c.date]);
+    if (!number || !date) return null;
+    return {
+      key: norm(r[c.id]) || number, number, date,
+      customer: firstLine(r[c.client]) || 'Unknown',
+      city: (String(r[c.addr] ?? '').split('\n')[1] || '').split(',')[0].trim() || null,
+      lines: serviceLines(r[c.details]),
+      subtotal: toNumber(r[c.sub]), convenienceFee: toNumber(r[c.conv]), fuelSurcharge: toNumber(r[c.fuel]), tax: toNumber(r[c.tax]),
+      total: toNumber(r[c.total]), paid: toNumber(r[c.paid]), balance: toNumber(r[c.bal]),
+    };
+  }).filter(Boolean);
+  return { kind: 'docket-invoices', label: 'Docket — Sales by Invoice', invoices };
+}
+
+function parseDocketPayments(rows) {
+  const h = findHeader(rows, ['date', 'invoice number', 'type', 'amount']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const c = { date: col('date'), inv: col('invoice number'), id: col('invoice id'), client: col('client name'), type: col('type'),
+    refund: col('refund'), void: col('void'), amount: col('amount'), fee: col('processing fee'), net: col('net') };
+  const payments = data.map(r => {
+    const date = toISODate(r[c.date]);
+    if (!date) return null;
+    const voided = c.void >= 0 && r[c.void] != null && r[c.void] !== '' && !/^(no|false|0)$/i.test(String(r[c.void]));
+    if (voided) return null;
+    const isRefund = c.refund >= 0 && r[c.refund] != null && r[c.refund] !== '' && !/^(no|false|0)$/i.test(String(r[c.refund]));
+    const amt = Math.abs(toNumber(r[c.amount]));
+    const stamp = String(r[c.date] instanceof Date ? r[c.date].toISOString() : r[c.date]);
+    return {
+      key: `${stamp}|${norm(r[c.inv])}|${amt}|${isRefund ? 'R' : 'P'}`,
+      date, invoice: norm(r[c.inv]).replace(/^#/, ''), customer: norm(r[c.client]) || 'Unknown',
+      method: norm(r[c.type]) || 'Other', amount: isRefund ? -amt : amt,
+      processingFee: Math.abs(toNumber(c.fee >= 0 ? r[c.fee] : 0)), refund: isRefund,
+    };
+  }).filter(Boolean);
+  return { kind: 'docket-payments', label: 'Docket — Payments and Refunds', payments };
+}
+
+function parseDocketExpenses(rows) {
+  const h = findHeader(rows, ['date', 'category', 'amount']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const c = { date: col('date'), cat: col('category'), desc: col('description'), by: col('created by'), amount: col('amount') };
+  const expenses = data.map(r => {
+    const date = toISODate(r[c.date]);
+    const amount = toNumber(r[c.amount]);
+    if (!date || !amount) return null;
+    const stamp = String(r[c.date] instanceof Date ? r[c.date].toISOString() : r[c.date]);
+    return { key: `${stamp}|${norm(r[c.cat])}|${norm(r[c.desc])}|${amount}`, date, category: norm(r[c.cat]) || 'Uncategorized', description: norm(r[c.desc]), amount };
+  }).filter(Boolean);
+  return { kind: 'docket-expenses', label: 'Docket — Expenses', expenses };
+}
+
+// ── QuickBooks ───────────────────────────────────────────────────────
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// "Jan 2026", "January 2026", "Jan 1 - Jan 31, 2026", "Jan. 2026" → "2026-01"
+export function monthKey(label) {
+  const s = low(label);
+  const m = s.match(/([a-z]{3})[a-z.]*\s*(?:\d{1,2}\s*-\s*[a-z]{3}[a-z.]*\s*\d{1,2},?\s*)?(\d{4})/);
+  if (!m) return null;
+  const i = MONTHS.indexOf(m[1]);
+  return i < 0 ? null : `${m[2]}-${String(i + 1).padStart(2, '0')}`;
+}
+
+const SECTION = [
+  [/^(total )?income$|^revenue$|^sales$/, 'income'],
+  [/^(total )?cost of goods sold$|^cost of sales$|^cogs$/, 'cogs'],
+  [/^(total )?expenses?$|^operating expenses$/, 'expenses'],
+  [/^(total )?other income$/, 'otherIncome'],
+  [/^(total )?other expenses?$/, 'otherExpenses'],
+];
+const TOTALS = {
+  'total income': 'income', 'total revenue': 'income', 'total cost of goods sold': 'cogs', 'gross profit': 'grossProfit',
+  'total expenses': 'expenses', 'net operating income': 'operatingIncome', 'total other income': 'otherIncome',
+  'total other expenses': 'otherExpenses', 'net other income': 'netOther', 'net income': 'netIncome',
+};
+
+// Profit and Loss with one column per month (QuickBooks: "Display columns by: Months").
+export function parseQboPnlRows(rows) {
+  let h = -1, months = [];
+  for (let i = 0; i < Math.min(rows.length, 12); i++) {
+    const ks = (rows[i] || []).map((c, j) => ({ j, k: monthKey(c) })).filter(x => x.k);
+    if (ks.length >= 1) { h = i; months = ks; break; }
+  }
+  if (h < 0) return null;
+  const totals = {}, accounts = [];
+  let section = null;
+  for (const r of rows.slice(h + 1)) {
+    const label = norm(r?.[0]);
+    if (!label) continue;
+    const l = label.toLowerCase();
+    const vals = Object.fromEntries(months.map(({ j, k }) => [k, toNumber(r[j])]));
+    const hasNums = months.some(({ j }) => r[j] != null && r[j] !== '');
+    const sec = SECTION.find(([re]) => re.test(l));
+    if (sec && !hasNums) { section = sec[1]; continue; }
+    if (TOTALS[l]) { totals[TOTALS[l]] = vals; continue; }
+    if (/^total /.test(l) || !hasNums) continue;           // sub-account totals and group headers
+    accounts.push({ section: section || 'expenses', account: label, values: vals });
+  }
+  return { months: months.map(m => m.k), totals, accounts };
+}
+
+function parseQboPnl(rows, sheetText) {
+  if (!/profit\s*(and|&)\s*loss|income statement/i.test(sheetText)) return null;
+  const pnl = parseQboPnlRows(rows);
+  if (!pnl || !pnl.months.length) return null;
+  return { kind: 'qbo-pnl', label: 'QuickBooks — Profit and Loss', pnl };
+}
+
+// A/R Aging Summary: Customer | Current | 1 - 30 | 31 - 60 | 61 - 90 | 91 and over | Total
+export function parseQboAgingRows(rows) {
+  let h = -1;
+  for (let i = 0; i < Math.min(rows.length, 12); i++) {
+    const cells = (rows[i] || []).map(low);
+    if (cells.includes('current') && cells.includes('total')) { h = i; break; }
+  }
+  if (h < 0) return null;
+  const head = rows[h].map(low);
+  const bucketOf = s => s === 'current' ? 'current' : /^1\s*-\s*30/.test(s) ? 'd1_30' : /^31\s*-\s*60/.test(s) ? 'd31_60'
+    : /^61\s*-\s*90/.test(s) ? 'd61_90' : /^91|over|older/.test(s) ? 'd91' : s === 'total' ? 'total' : null;
+  const cols = head.map((s, j) => ({ j, b: bucketOf(s) })).filter(x => x.b);
+  const customers = [];
+  let total = null;
+  for (const r of rows.slice(h + 1)) {
+    const name = norm(r?.[0]);
+    if (!name) continue;
+    const row = Object.fromEntries(cols.map(({ j, b }) => [b, toNumber(r[j])]));
+    if (/^total$/i.test(name)) { total = row; continue; }
+    if (cols.every(({ j }) => r[j] == null || r[j] === '')) continue;
+    customers.push({ customer: name, ...row });
+  }
+  return { customers, total };
+}
+
+function parseQboAging(rows, sheetText) {
+  if (!/a\/r aging|accounts receivable aging|receivable aging/i.test(sheetText)) return null;
+  const aging = parseQboAgingRows(rows);
+  if (!aging) return null;
+  const asOf = toISODate((sheetText.match(/as of ([a-z]+ \d{1,2},? \d{4})/i) || [])[1]);
+  return { kind: 'qbo-aging', label: 'QuickBooks — A/R Aging Summary', aging: { ...aging, asOf } };
+}
+
+// ── Detection ────────────────────────────────────────────────────────
+
+export function parseUpload(buffer, filename) {
+  const sheets = readWorkbook(buffer, filename);
+  for (const { rows } of sheets) {
+    const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
+    const found = parseQboPnl(rows, top) || parseQboAging(rows, top)
+      || parseDocketSales(rows) || parseDocketPayments(rows) || parseDocketExpenses(rows);
+    if (found) return found;
+  }
+  return null;
+}

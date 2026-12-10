@@ -1,0 +1,19 @@
+{
+  "name": "mid-illinois-dashboard",
+  "version": "1.0.0",
+  "description": "Financial and operations dashboard for Mid-Illinois Dumpster",
+  "main": "index.js",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  }
+}

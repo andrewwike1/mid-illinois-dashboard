@@ -1,0 +1,67 @@
+// Everything imported, kept in data/store.json (on the Railway volume in production).
+//
+// Records are merged by key, so uploading the same period twice updates it rather
+// than double-counting: an invoice's balance drops once it's paid, a payment or
+// expense already seen is simply replaced.
+
+import { promises as fs } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const FILE = path.join(DATA_DIR, 'store.json');
+
+let db = blank();
+function blank() {
+  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboLive: null, uploads: [] };
+}
+
+export async function loadStore() {
+  try { db = { ...blank(), ...JSON.parse(await fs.readFile(FILE, 'utf8')) }; }
+  catch { db = blank(); }
+  console.log(`[Store] ${Object.keys(db.invoices).length} invoices, ${Object.keys(db.payments).length} payments, ${Object.keys(db.expenses).length} expenses`);
+}
+
+let saving = Promise.resolve();
+function save() {
+  saving = saving.then(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const tmp = FILE + '.tmp';
+    await fs.writeFile(tmp, JSON.stringify(db));
+    await fs.rename(tmp, FILE);
+  }).catch(err => console.error('[Store] save error:', err.message));
+  return saving;
+}
+
+export function getDb() { return db; }
+
+export async function applyImport(parsed, filename) {
+  let added = 0, updated = 0;
+  const merge = (bucket, list) => {
+    for (const r of list) {
+      if (db[bucket][r.key]) updated++; else added++;
+      db[bucket][r.key] = r;
+    }
+  };
+  if (parsed.invoices) merge('invoices', parsed.invoices);
+  if (parsed.payments) merge('payments', parsed.payments);
+  if (parsed.expenses) merge('expenses', parsed.expenses);
+  if (parsed.pnl) db.qboPnl = { ...parsed.pnl, source: 'upload', updatedAt: new Date().toISOString() };
+  if (parsed.aging) db.qboAging = { ...parsed.aging, source: 'upload', updatedAt: new Date().toISOString() };
+  const list = parsed.invoices || parsed.payments || parsed.expenses || [];
+  const dates = list.map(r => r.date).filter(Boolean).sort();
+  const entry = {
+    at: new Date().toISOString(), file: String(filename).slice(0, 120), kind: parsed.kind, label: parsed.label,
+    added, updated, from: dates[0] || null, to: dates.at(-1) || null,
+  };
+  db.uploads = [entry, ...db.uploads].slice(0, 100);
+  await save();
+  return entry;
+}
+
+// Live QuickBooks reports replace uploaded ones while the connection works.
+export async function setQboLive(live) {
+  db.qboLive = live;
+  await save();
+}

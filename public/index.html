@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mid-Illinois Dumpster — Dashboard</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg:#111111; --surface:#1E1E1E; --surface2:#2a2a2a; --border:#333333; --grid:#2e2e2e;
+    --text:#FFFFFF; --text2:#b5b5b5; --muted:#8a8a8a; --accent:#CC0000;
+    /* Chart series (dark-mode steps, validated on #1E1E1E) */
+    --s-revenue:#338ced; --s-expense:#e76624; --s-collected:#00a888;
+    /* Status — always with an icon and a word */
+    --good:#0aac23; --warn:#fbb315; --bad:#dc3c3d;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-size:14px; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 22px; border-bottom:1px solid var(--border); background:var(--surface); position:sticky; top:0; z-index:10; flex-wrap:wrap; }
+  .logo { font-weight:800; font-size:16px; } .logo span { color:var(--accent); }
+  nav { display:flex; gap:4px; flex-wrap:wrap; }
+  nav a { color:var(--text2); text-decoration:none; padding:7px 12px; border-radius:7px; font-size:13px; font-weight:600; }
+  nav a.active { background:var(--accent); color:#fff; }
+  .hdr-right { margin-left:auto; display:flex; gap:12px; align-items:center; font-size:12px; color:var(--muted); }
+  .hdr-right a { color:var(--muted); }
+  main { max-width:1240px; margin:0 auto; padding:20px 22px 60px; }
+  section.page { display:none; } section.page.active { display:block; }
+  h2 { font-size:15px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:12px; margin:0 0 12px; line-height:1.5; }
+  .grid { display:grid; gap:12px; }
+  .tiles { grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); margin-bottom:18px; }
+  .tile { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; }
+  .tile .v { font-size:24px; font-weight:750; letter-spacing:-0.3px; }
+  .tile .l { font-size:12px; color:var(--text2); margin-top:3px; }
+  .tile .n { font-size:11px; color:var(--muted); margin-top:6px; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px 18px; margin-bottom:16px; }
+  .two { grid-template-columns:1fr 1fr; } @media (max-width:900px){ .two { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th { text-align:left; color:var(--muted); font-weight:600; font-size:11px; padding:6px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+  td { padding:6px 8px; border-bottom:1px solid var(--grid); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tr.total td { font-weight:700; border-top:1px solid var(--border); }
+  details.tbl summary { cursor:pointer; color:var(--muted); font-size:12px; margin-top:8px; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--text2); margin:2px 0 8px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
+  .chart { width:100%; overflow:visible; }
+  .chart text { fill:var(--text2); font-size:11px; }
+  .chart .axis { fill:var(--muted); font-size:10.5px; }
+  .tag { display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:var(--surface2); color:var(--text2); margin-left:6px; }
+  .note { font-size:12px; color:var(--text2); background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin-bottom:14px; line-height:1.5; }
+  .note.warn { border-color:#7a5a12; }
+  #tip { position:fixed; pointer-events:none; background:#000e; border:1px solid var(--border); border-radius:7px; padding:7px 9px; font-size:12px; line-height:1.45; display:none; z-index:50; max-width:260px; }
+  .drop { border:2px dashed var(--border); border-radius:12px; padding:26px; text-align:center; color:var(--text2); cursor:pointer; }
+  .drop.over { border-color:var(--accent); background:#cc000014; }
+  .btn { background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .ok { color:var(--good); } .bad { color:var(--bad); }
+  ol.steps { margin:6px 0 0 18px; padding:0; line-height:1.7; font-size:13px; color:var(--text2); }
+  code { background:var(--surface2); padding:1px 5px; border-radius:4px; font-size:12px; }
+  .empty { color:var(--muted); font-size:13px; padding:8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Mid-Illinois <span>Dumpster</span></div>
+  <nav id="nav">
+    <a href="#overview">Overview</a>
+    <a href="#books">Financials</a>
+    <a href="#ar">A/R</a>
+    <a href="#forecast">Forecast</a>
+    <a href="#customers">Customers &amp; Services</a>
+    <a href="#data">Data</a>
+  </nav>
+  <div class="hdr-right"><span id="asof"></span><a href="/logout">Sign out</a></div>
+</header>
+<main>
+  <section class="page" id="p-overview"></section>
+  <section class="page" id="p-books"></section>
+  <section class="page" id="p-ar"></section>
+  <section class="page" id="p-forecast"></section>
+  <section class="page" id="p-customers"></section>
+  <section class="page" id="p-data"></section>
+</main>
+<div id="tip"></div>
+
+<script>
+let D = null;
+
+// ── Formatting ──
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd = v => v == null ? '—' : (v < 0 ? '−' : '') + '$' + Math.abs(Math.round(v)).toLocaleString('en-US');
+const usdc = v => v == null ? '—' : (v < 0 ? '−' : '') + '$' + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:2 });
+const compact = v => { const a = Math.abs(v); return (v<0?'−':'') + (a >= 1e6 ? '$' + (a/1e6).toFixed(1) + 'M' : a >= 1e4 ? '$' + Math.round(a/1e3) + 'K' : '$' + Math.round(a).toLocaleString('en-US')); };
+const monthName = (ym, long) => new Date(ym + '-15T12:00:00').toLocaleDateString('en-US', { month: long ? 'long' : 'short', year: long ? 'numeric' : '2-digit' });
+const pct = v => v == null ? '—' : Math.round(v) + '%';
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+// ── Tooltip ──
+const tip = document.getElementById('tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.innerHTML = t.getAttribute('data-tip');
+  tip.style.display = 'block';
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+});
+
+// ── Charts (SVG) ──
+// Column chart, one or more series per month. Bars ≤ 24px, 4px rounded top, square
+// at the baseline, 2px gap between neighbours. null = no data for that month.
+// Round tick step (1, 2 or 5 × a power of ten) giving about 4 gridlines.
+function niceStep(raw) { if (raw <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(raw))); const n = raw / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; }
+let chartSeq = 0;
+function colPath(x, y, w, h) { const r = Math.min(4, h, w / 2); return `M${x},${y+h} V${y+r} Q${x},${y} ${x+r},${y} H${x+w-r} Q${x+w},${y} ${x+w},${y+r} V${y+h} Z`; }
+function columns({ cats, series, height = 220, labelLast = true, fmtTip, ranges }) {
+  const W = 1000, H = height, L = 52, R = 10, T = 16, B = 34;
+  const all = series.flatMap(s => s.values.filter(v => v != null)).concat((ranges || []).filter(Boolean).map(r => r.high));
+  const step = niceStep(Math.max(1, ...all) / 4), nTicks = Math.max(1, Math.ceil(Math.max(1, ...all) / step)), max = step * nTicks;
+  const pid = 'hatch' + (++chartSeq);  // unique per chart: a pattern on a hidden page won't paint
+  const y = v => T + (H - T - B) * (1 - v / max);
+  const band = (W - L - R) / Math.max(1, cats.length);
+  const bw = Math.min(24, (band * 0.7 - 2 * (series.length - 1)) / series.length);
+  const groupW = bw * series.length + 2 * (series.length - 1);
+  let g = '';
+  for (let i = 0; i <= nTicks; i++) { const v = step * i, yy = y(v); g += `<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" stroke="${css('--grid')}" stroke-width="1"/><text class="axis" x="${L-8}" y="${yy+3.5}" text-anchor="end">${compact(v)}</text>`; }
+  cats.forEach((c, i) => {
+    const x0 = L + band * i + (band - groupW) / 2;
+    g += `<text class="axis" x="${L + band*i + band/2}" y="${H-B+16}" text-anchor="middle">${esc(c.label)}</text>`;
+    let anyData = false;
+    series.forEach((s, k) => {
+      const v = s.values[i]; if (v == null) return; anyData = true;
+      const x = x0 + k * (bw + 2), yy = y(Math.max(0, v)), h = Math.max(1, y(0) - yy);
+      const fill = s.pattern ? `url(#${pid})` : s.color;
+      g += `<path d="${colPath(x, yy, bw, h)}" fill="${fill}"${s.opacity ? ` fill-opacity="${s.opacity}"` : ''}/>`;
+    });
+    if (ranges && ranges[i]) { const r = ranges[i], cx = x0 + groupW / 2; g += `<line x1="${cx}" x2="${cx}" y1="${y(r.high)}" y2="${y(r.low)}" stroke="${css('--text2')}" stroke-width="1.5"/><line x1="${cx-5}" x2="${cx+5}" y1="${y(r.high)}" y2="${y(r.high)}" stroke="${css('--text2')}" stroke-width="1.5"/><line x1="${cx-5}" x2="${cx+5}" y1="${y(r.low)}" y2="${y(r.low)}" stroke="${css('--text2')}" stroke-width="1.5"/>`; }
+    if (!anyData) g += `<text class="axis" x="${L + band*i + band/2}" y="${y(0) - 6}" text-anchor="middle">no data</text>`;
+    // hover target: the whole band
+    g += `<rect x="${L + band*i}" y="${T}" width="${band}" height="${H-T-B}" fill="transparent" data-tip="${esc(fmtTip(i))}"/>`;
+  });
+  if (labelLast) {
+    const s = series[0]; let i = s.values.length - 1; while (i >= 0 && s.values[i] == null) i--;
+    if (i >= 0) { const x0 = L + band * i + (band - groupW) / 2; g += `<text x="${x0 + bw/2}" y="${y(s.values[i]) - 6}" text-anchor="middle" style="fill:${css('--text')};font-weight:600">${compact(s.values[i])}</text>`; }
+  }
+  g += `<line x1="${L}" x2="${W-R}" y1="${y(0)}" y2="${y(0)}" stroke="${css('--muted')}" stroke-width="1"/>`;
+  const defs = `<defs><pattern id="${pid}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="${css('--s-revenue')}" fill-opacity="0.28"/><line x1="0" y1="0" x2="0" y2="6" stroke="${css('--s-revenue')}" stroke-width="2.5"/></pattern></defs>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">${defs}${g}</svg>`;
+}
+
+// Horizontal bars, single series. Value at the tip.
+function hbars(rows, { color, fmt = usd, max } = {}) {
+  if (!rows.length) return '<div class="empty">No data yet.</div>';
+  const m = max || Math.max(...rows.map(r => r.value), 1);
+  return `<div>${rows.map(r => `
+    <div style="display:grid;grid-template-columns:minmax(110px,32%) 1fr;gap:10px;align-items:center;margin:5px 0;" data-tip="${esc(r.tip || `${r.label}: ${fmt(r.value)}`)}">
+      <div style="font-size:12.5px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.label)}</div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div style="height:16px;width:${Math.max(0.5, r.value / m * 85)}%;background:${color};border-radius:0 4px 4px 0;"></div>
+        <span style="font-size:12px;font-variant-numeric:tabular-nums;">${fmt(r.value)}</span>
+      </div>
+    </div>`).join('')}</div>`;
+}
+
+const tile = (v, l, n) => `<div class="tile"><div class="v">${v}</div><div class="l">${l}</div>${n ? `<div class="n">${n}</div>` : ''}</div>`;
+const legend = items => `<div class="legend">${items.map(([c, l, pat]) => `<span><i style="background:${pat ? `repeating-linear-gradient(45deg, ${c} 0 2px, transparent 2px 5px)` : c};${pat ? `outline:1px solid ${c}33` : ''}"></i>${l}</span>`).join('')}</div>`;
+
+// ── Pages ──
+function coverageNote() {
+  const c = D.coverage;
+  if (!c.invoiceMonths.length) return `<div class="note warn">⚠ No Docket invoices uploaded yet. Go to <a href="#data" style="color:#fff">Data</a> and upload Docket "Sales by Invoice" exports.</div>`;
+  if (c.missingInvoiceMonths.length) return `<div class="note warn">⚠ Missing Docket invoices for ${c.missingInvoiceMonths.map(m => monthName(m)).join(', ')}. Those months show as "no data", and year-to-date totals leave them out. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div>`;
+  return '';
+}
+
+function renderOverview() {
+  const k = D.kpis, last = D.monthly.filter(m => m.revenue != null);
+  const months = D.monthly.slice(-13);
+  const f = D.forecast;
+  const cats = months.map(m => ({ label: monthName(m.month) }));
+  document.getElementById('p-overview').innerHTML = `
+    ${coverageNote()}
+    <div class="grid tiles">
+      ${tile(usd(k.revenueMTD), 'Revenue this month', k.revenueLastMonth != null ? `Last month ${usd(k.revenueLastMonth)}` : '')}
+      ${tile(usd(k.revenueYTD), 'Revenue year to date', `${k.ytdMonthsWithData} month${k.ytdMonthsWithData===1?'':'s'} of data`)}
+      ${tile(usd(k.arTotal), 'Open A/R (Docket)', `${usd(k.arOver30)} over 30 days${k.dso != null ? ` · ${k.dso} days to collect` : ''}`)}
+      ${tile(usd(k.forecastNext90), 'Forecast, next 3 months', f ? `±${f.spreadPct}% · see Forecast` : 'Needs a full month of data')}
+      ${tile(usd(k.collectedMTD), 'Collected this month', '')}
+      ${tile(usd(k.expensesMTD), 'Expenses this month (Docket)', k.revenueMTD != null && k.expensesMTD != null ? `Operating profit ${usd(k.revenueMTD - k.expensesMTD)}` : '')}
+      ${tile(usd(k.avgTicket90), 'Average invoice (90 days)', k.invoicesMTD != null ? `${k.invoicesMTD} invoices this month` : '')}
+      ${tile(pct(k.intercompanyShare12), 'Revenue from Peerless', 'Last 12 months (intercompany)')}
+    </div>
+    <div class="card">
+      <h2>Revenue, expenses and collections by month</h2>
+      <p class="sub">From Docket. Revenue = invoice totals less sales tax, by invoice date. The current month is partial.</p>
+      ${legend([[css('--s-revenue'),'Revenue'],[css('--s-expense'),'Expenses'],[css('--s-collected'),'Collected']])}
+      ${columns({ cats, labelLast:false,
+        series: [ { color: css('--s-revenue'), values: months.map(m => m.revenue) }, { color: css('--s-expense'), values: months.map(m => m.expenses) }, { color: css('--s-collected'), values: months.map(m => m.collected) } ],
+        fmtTip: i => { const m = months[i]; return `<b>${monthName(m.month, true)}${m.partial ? ' (so far)' : ''}</b><br>Revenue ${usd(m.revenue)}<br>Expenses ${usd(m.expenses)}<br>Collected ${usd(m.collected)}${m.profit != null ? `<br>Operating profit ${usd(m.profit)}` : ''}`; } })}
+      <details class="tbl"><summary>Show as table</summary>${monthTable(months)}</details>
+    </div>`;
+}
+function monthTable(months) {
+  return `<table><tr><th>Month</th><th class="num">Revenue</th><th class="num">Invoices</th><th class="num">From Peerless</th><th class="num">Collected</th><th class="num">Expenses</th><th class="num">Operating profit</th></tr>
+    ${months.map(m => `<tr><td>${monthName(m.month, true)}${m.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(m.revenue)}</td><td class="num">${m.invoices ?? '—'}</td><td class="num">${usd(m.intercompany)}</td><td class="num">${usd(m.collected)}</td><td class="num">${usd(m.expenses)}</td><td class="num">${usd(m.profit)}</td></tr>`).join('')}</table>`;
+}
+
+function renderBooks() {
+  const b = D.books, el = document.getElementById('p-books');
+  if (!b) { el.innerHTML = `<div class="card"><h2>Financials (QuickBooks)</h2><p class="sub">The full books: income, cost of goods sold, expenses and net income by month.</p>
+    <div class="note">No QuickBooks data yet. Either connect QuickBooks on the <a href="#data" style="color:#fff">Data</a> page, or upload a QuickBooks <b>Profit and Loss</b> report with <b>Display columns by: Months</b>, exported to Excel.</div></div>`; return; }
+  const months = b.months.slice(-12), t = b.totals;
+  const row = (label, key, bold) => t[key] ? `<tr class="${bold ? 'total' : ''}"><td>${label}</td>${months.map(m => `<td class="num">${usd(t[key][m])}</td>`).join('')}<td class="num">${usd(months.reduce((s, m) => s + (t[key][m] || 0), 0))}</td></tr>` : '';
+  const sec = s => b.accounts.filter(a => a.section === s);
+  const acctRows = s => sec(s).map(a => `<tr><td style="padding-left:20px;color:var(--text2)">${esc(a.account)}</td>${months.map(m => `<td class="num" style="color:var(--text2)">${usd(a.values[m])}</td>`).join('')}<td class="num" style="color:var(--text2)">${usd(months.reduce((x, m) => x + (a.values[m] || 0), 0))}</td></tr>`).join('');
+  const inc = months.map(m => t.income?.[m] ?? null), net = months.map(m => t.netIncome?.[m] ?? null);
+  const margin = months.map((m, i) => inc[i] ? (net[i] / inc[i]) * 100 : null);
+  el.innerHTML = `
+    <div class="card">
+      <h2>Income by month <span class="tag">${b.source === 'live' ? 'QuickBooks, live' : 'QuickBooks upload'}</span></h2>
+      <p class="sub">Updated ${new Date(b.updatedAt).toLocaleString()}. These are the books of record; Docket numbers on the Overview are operational and may differ slightly.</p>
+      ${columns({ cats: months.map(m => ({ label: monthName(m) })), series: [{ color: css('--s-revenue'), values: inc }],
+        fmtTip: i => `<b>${monthName(months[i], true)}</b><br>Income ${usd(inc[i])}<br>Net income ${usd(net[i])}${margin[i] != null ? ` (${Math.round(margin[i])}%)` : ''}` })}
+    </div>
+    <div class="card">
+      <h2>Profit and loss</h2>
+      <p class="sub">Section totals in bold, with their accounts underneath.</p>
+      <div style="overflow-x:auto"><table>
+        <tr><th>Account</th>${months.map(m => `<th class="num">${monthName(m)}</th>`).join('')}<th class="num">Total</th></tr>
+        ${row('Income', 'income', true)}${acctRows('income')}
+        ${row('Cost of goods sold', 'cogs', true)}${acctRows('cogs')}
+        ${row('Gross profit', 'grossProfit', true)}
+        ${row('Expenses', 'expenses', true)}${acctRows('expenses')}
+        ${row('Net operating income', 'operatingIncome', true)}
+        ${row('Other income', 'otherIncome')}${row('Other expenses', 'otherExpenses')}
+        ${row('Net income', 'netIncome', true)}
+        <tr><td>Net margin</td>${margin.map(v => `<td class="num">${v == null ? '—' : Math.round(v) + '%'}</td>`).join('')}<td></td></tr>
+      </table></div>
+    </div>`;
+}
+
+function renderAR() {
+  const a = D.ar, qa = D.booksAging;
+  const buckets = [['0–30 days', a.current], ['31–60 days', a.d31_60], ['61–90 days', a.d61_90], ['Over 90 days', a.d90]];
+  document.getElementById('p-ar').innerHTML = `
+    <div class="grid tiles">
+      ${tile(usd(a.total), 'Open A/R (Docket)', `${a.invoices} open invoices`)}
+      ${tile(usd(a.d31_60 + a.d61_90 + a.d90), 'Over 30 days', a.total ? `${Math.round((a.d31_60 + a.d61_90 + a.d90) / a.total * 100)}% of open A/R` : '')}
+      ${tile(a.dso != null ? a.dso + ' days' : '—', 'Days to collect (DSO)', 'Open A/R ÷ average daily revenue, last 90 days')}
+      ${tile(usd(a.intercompany), 'Owed by Peerless', 'Intercompany')}
+    </div>
+    <div class="grid two">
+      <div class="card"><h2>Aging (Docket)</h2><p class="sub">Open invoice balances by age from the invoice date. Balances are as of the last Docket upload${a.balancesAsOf ? ` (${esc(a.balancesAsOf)})` : ''}.</p>
+        ${a.staleDays > 7 ? `<div class="note warn">⚠ The last Docket "Sales by Invoice" upload was ${a.staleDays} days ago, so payments since then aren't reflected. Export the whole year again from Docket and upload it to refresh balances.</div>` : ''}
+        ${hbars(buckets.map(([l, v]) => ({ label: l, value: v })), { color: css('--s-revenue') })}</div>
+      <div class="card"><h2>Aging (QuickBooks)</h2>
+        ${qa ? `<p class="sub">${qa.source === 'live' ? 'Live' : 'Uploaded'}${qa.asOf ? `, as of ${esc(qa.asOf)}` : ''}. QuickBooks ages from the due date: "Current" isn't due yet.</p>
+          ${hbars([['Current', qa.total?.current], ['1–30 past due', qa.total?.d1_30], ['31–60 past due', qa.total?.d31_60], ['61–90 past due', qa.total?.d61_90], ['Over 90 past due', qa.total?.d91]].filter(r => r[1] != null).map(([l, v]) => ({ label: l, value: v })), { color: css('--s-revenue') })}`
+          : '<p class="sub">Not loaded. Connect QuickBooks or upload an "A/R Aging Summary" export on the Data page.</p>'}</div>
+    </div>
+    <div class="card"><h2>Who owes money</h2><p class="sub">From Docket open balances. Oldest = days since the oldest open invoice.</p>
+      ${a.customers.length ? `<div style="overflow-x:auto"><table><tr><th>Customer</th><th class="num">Open</th><th class="num">0–30</th><th class="num">31–60</th><th class="num">61–90</th><th class="num">90+</th><th class="num">Invoices</th><th class="num">Oldest</th></tr>
+        ${a.customers.map(c => `<tr><td>${esc(c.customer)}${c.intercompany ? '<span class="tag">Peerless</span>' : ''}</td><td class="num"><b>${usdc(c.total)}</b></td><td class="num">${usd(c.current)}</td><td class="num">${usd(c.d31_60)}</td><td class="num">${usd(c.d61_90)}</td><td class="num">${c.d90 ? `<span class="bad">⚠ ${usd(c.d90)}</span>` : usd(0)}</td><td class="num">${c.invoices}</td><td class="num">${c.oldest} d</td></tr>`).join('')}
+        <tr class="total"><td>Total</td><td class="num">${usdc(a.total)}</td><td class="num">${usd(a.current)}</td><td class="num">${usd(a.d31_60)}</td><td class="num">${usd(a.d61_90)}</td><td class="num">${usd(a.d90)}</td><td class="num">${a.invoices}</td><td></td></tr></table></div>` : '<div class="empty">Nothing open. 🎉</div>'}
+    </div>
+    ${qa && qa.customers?.length ? `<div class="card"><h2>QuickBooks A/R by customer</h2><div style="overflow-x:auto"><table><tr><th>Customer</th><th class="num">Current</th><th class="num">1–30</th><th class="num">31–60</th><th class="num">61–90</th><th class="num">91+</th><th class="num">Total</th></tr>
+      ${qa.customers.sort((x, y) => (y.total || 0) - (x.total || 0)).map(c => `<tr><td>${esc(c.customer)}</td><td class="num">${usd(c.current)}</td><td class="num">${usd(c.d1_30)}</td><td class="num">${usd(c.d31_60)}</td><td class="num">${usd(c.d61_90)}</td><td class="num">${usd(c.d91)}</td><td class="num"><b>${usd(c.total)}</b></td></tr>`).join('')}</table></div></div>` : ''}`;
+}
+
+function renderForecast() {
+  const f = D.forecast, el = document.getElementById('p-forecast');
+  if (!f) { el.innerHTML = `${coverageNote()}<div class="card"><h2>Forecast</h2><div class="empty">Needs at least one full month of Docket invoices.</div></div>`; return; }
+  const hist = D.monthly.filter(m => !m.partial).slice(-9);
+  const cats = [...hist.map(m => ({ label: monthName(m.month) })), ...f.months.map(m => ({ label: monthName(m.month) }))];
+  const actual = [...hist.map(m => m.revenue), ...f.months.map(m => m.toDate ?? null)];
+  const fc = [...hist.map(() => null), ...f.months.map(m => m.expected)];
+  const ranges = [...hist.map(() => null), ...f.months.map(m => ({ low: m.low, high: m.high }))];
+  el.innerHTML = `
+    ${coverageNote()}
+    <div class="grid tiles">
+      ${f.months.map((m, i) => tile(usd(m.expected), `${monthName(m.month, true)}${i === 0 ? ' (this month)' : ''}`, `Likely ${usd(m.low)}–${usd(m.high)}`)).join('')}
+    </div>
+    <div class="card">
+      <h2>Revenue: actual and forecast</h2>
+      <p class="sub">${esc(f.method)}</p>
+      ${legend([[css('--s-revenue'), 'Actual'], [css('--s-revenue'), 'Forecast (line = likely range)', true]])}
+      ${columns({ cats, series: [{ color: css('--s-revenue'), values: actual }, { pattern: 'hatch', values: fc }], ranges, labelLast: false,
+        fmtTip: i => i < hist.length ? `<b>${monthName(hist[i].month, true)}</b><br>Actual ${usd(hist[i].revenue)}` : (() => { const m = f.months[i - hist.length]; return `<b>${monthName(m.month, true)}</b><br>Forecast ${usd(m.expected)}<br>Likely ${usd(m.low)}–${usd(m.high)}${m.toDate != null ? `<br>So far ${usd(m.toDate)}` : ''}<br><span style="color:#aaa">${esc(m.basis)}</span>`; })() })}
+      <details class="tbl"><summary>Show as table</summary><table><tr><th>Month</th><th class="num">Forecast</th><th class="num">Low</th><th class="num">High</th><th>Based on</th></tr>
+        ${f.months.map(m => `<tr><td>${monthName(m.month, true)}</td><td class="num">${usd(m.expected)}</td><td class="num">${usd(m.low)}</td><td class="num">${usd(m.high)}</td><td>${esc(m.basis)}</td></tr>`).join('')}</table></details>
+    </div>
+    <div class="note">The forecast gets better with more history. Upload every month back to January (or further) from Docket's "Sales by Invoice" and it will start using seasonality, like slower winters and busy spring cleanouts.</div>`;
+}
+
+function renderCustomers() {
+  const c = D.customers, s = D.services, p = D.payments, e = D.expensesByCategory;
+  const newMonths = Object.keys(c.newByMonth).sort().slice(-12);
+  document.getElementById('p-customers').innerHTML = `
+    <div class="grid tiles">
+      ${tile(c.count12, 'Customers, last 12 months', `${c.repeat} ordered more than once`)}
+      ${tile(c.count12 ? Math.round(c.repeat / c.count12 * 100) + '%' : '—', 'Repeat customers', '')}
+      ${tile(newMonths.length ? c.newByMonth[newMonths.at(-1)] : '—', 'New customers', newMonths.length ? monthName(newMonths.at(-1), true) : '')}
+    </div>
+    <div class="card"><h2>Top customers (last 12 months)</h2>
+      ${c.top.length ? `<table><tr><th>Customer</th><th class="num">Revenue</th><th class="num">Share</th><th class="num">Invoices</th><th class="num">Open balance</th><th>Last order</th></tr>
+        ${c.top.map(x => `<tr><td>${esc(x.customer)}${x.intercompany ? '<span class="tag">Peerless</span>' : ''}</td><td class="num">${usd(x.revenue)}</td><td class="num">${c.totalRevenue12 ? Math.round(x.revenue / c.totalRevenue12 * 100) + '%' : '—'}</td><td class="num">${x.invoices}</td><td class="num">${x.open ? usdc(x.open) : '—'}</td><td>${esc(x.last)}</td></tr>`).join('')}</table>` : '<div class="empty">No data yet.</div>'}
+    </div>
+    <div class="grid two">
+      <div class="card"><h2>Services this year</h2><p class="sub">Count of each service on invoices. Hover for the average invoice when it's the main service.</p>
+        ${hbars(s.map(x => ({ label: x.category, value: x.count, tip: `${x.category}: ${x.count}${x.avgTicket ? `<br>Average invoice ${usd(x.avgTicket)}` : ''}` })), { color: css('--s-revenue'), fmt: v => v.toLocaleString() })}</div>
+      <div class="card"><h2>Expenses this year (Docket)</h2><p class="sub">Only expenses entered in Docket. QuickBooks has the full picture (payroll, loans, insurance).</p>
+        ${hbars(e.map(x => ({ label: x.category, value: x.amount, tip: `${x.category}: ${usdc(x.amount)} (${x.count} entries)` })), { color: css('--s-expense') })}</div>
+    </div>
+    <div class="card"><h2>How customers pay (last 90 days)</h2>
+      ${p.length ? `<table><tr><th>Method</th><th class="num">Payments</th><th class="num">Amount</th><th class="num">Processing fees</th></tr>
+        ${p.map(x => `<tr><td>${esc(x.method)}</td><td class="num">${x.count}</td><td class="num">${usdc(x.amount)}</td><td class="num">${usdc(x.fees)}</td></tr>`).join('')}</table>` : '<div class="empty">No payments uploaded for the last 90 days.</div>'}
+    </div>`;
+}
+
+function renderData() {
+  const q = D.qbo, c = D.coverage;
+  const chips = ms => ms.length ? ms.map(m => `<span class="tag">${monthName(m)}</span>`).join(' ') : '<span style="color:var(--muted)">none</span>';
+  document.getElementById('p-data').innerHTML = `
+    <div class="card">
+      <h2>Upload exports</h2>
+      <p class="sub">Drop in any mix of files; each one is recognized automatically. Re-uploading a month updates it, never double-counts it.</p>
+      <div class="drop" id="drop">Drop files here or click to choose<br><span style="font-size:12px;color:var(--muted)">.xlsx, .xls or .csv</span><input type="file" id="file" multiple accept=".xlsx,.xls,.csv" style="display:none"></div>
+      <div id="up-results" style="margin-top:10px"></div>
+      <ol class="steps">
+        <li><b>Docket → Reports → Sales by Invoice</b>: pick the month (or the whole year), export to Excel. Revenue, services, customers and A/R come from this one.</li>
+        <li><b>Docket → Reports → Payments and Refunds</b>: same date range. Collections and payment methods.</li>
+        <li><b>Docket → Reports → Expenses</b>: same date range.</li>
+        <li><b>QuickBooks → Reports → Profit and Loss</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once QuickBooks is connected.)</li>
+        <li><b>QuickBooks → Reports → A/R Aging Summary</b>: Export to Excel. (Skip once connected.)</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>Months loaded</h2>
+      <table><tr><th style="width:160px">Docket invoices</th><td>${chips(c.invoiceMonths)}</td></tr>
+        <tr><th>Docket payments</th><td>${chips(c.paymentMonths)}</td></tr>
+        <tr><th>Docket expenses</th><td>${chips(c.expenseMonths)}</td></tr>
+        <tr><th>QuickBooks P&amp;L</th><td>${D.books ? `${chips(D.books.months)} <span class="tag">${D.books.source === 'live' ? 'live' : 'upload'}</span>` : '<span style="color:var(--muted)">none</span>'}</td></tr></table>
+    </div>
+    <div class="card">
+      <h2>QuickBooks connection</h2>
+      ${q.connected ? `<p><span class="ok">✓ Connected</span> since ${new Date(q.connectedAt).toLocaleDateString()}. Reports refresh every 4 hours.${q.lastError ? ` <span class="bad">⚠ Last refresh failed: ${esc(q.lastError)}</span>` : ''}</p>
+          <button class="btn" onclick="qbo('refresh')">↻ Refresh now</button> <button class="btn" onclick="if(confirm('Disconnect QuickBooks? Uploaded reports will be used instead.'))qbo('disconnect')">Disconnect</button>`
+        : q.configured ? `<p>Ready to connect. Sign in with a QuickBooks user that can see Mid-Illinois Dumpster's company.</p><a class="btn primary" href="/qbo/connect">Connect QuickBooks</a>`
+        : `<p class="sub">Not set up yet. Until it is, upload the QuickBooks reports above. To make it live (one-time, about 15 minutes):</p>
+          <ol class="steps">
+            <li>Go to <b>developer.intuit.com</b>, sign in with your Intuit login, and create an app (QuickBooks Online and Payments, scope: <i>Accounting</i>).</li>
+            <li>Under <b>Production → Keys &amp; credentials</b>, add the redirect URI <code>${esc(location.origin)}/qbo/callback</code>. Intuit asks a short questionnaire before issuing production keys.</li>
+            <li>Add the Client ID and Secret on the Railway service as <code>QBO_CLIENT_ID</code>, <code>QBO_CLIENT_SECRET</code>, and <code>QBO_REDIRECT_URI</code> = the address above.</li>
+            <li>Come back here and click <b>Connect QuickBooks</b>.</li>
+          </ol>`}
+    </div>
+    <div class="card"><h2>Upload history</h2>
+      ${D.uploads.length ? `<table><tr><th>When</th><th>File</th><th>Type</th><th>Dates</th><th class="num">New</th><th class="num">Updated</th></tr>
+        ${D.uploads.map(u => `<tr><td>${new Date(u.at).toLocaleString()}</td><td>${esc(u.file)}</td><td>${esc(u.label)}</td><td>${u.from ? `${esc(u.from)} → ${esc(u.to)}` : '—'}</td><td class="num">${u.added}</td><td class="num">${u.updated}</td></tr>`).join('')}</table>` : '<div class="empty">Nothing uploaded yet.</div>'}
+    </div>`;
+  const drop = document.getElementById('drop'), input = document.getElementById('file');
+  drop.onclick = () => input.click();
+  input.onchange = () => sendFiles(input.files);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); sendFiles(e.dataTransfer.files); };
+}
+
+async function sendFiles(files) {
+  if (!files.length) return;
+  const out = document.getElementById('up-results');
+  out.innerHTML = '<span style="color:var(--muted)">Reading files…</span>';
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f);
+  try {
+    const r = await fetch('/api/upload', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Upload failed');
+    await load();
+    location.hash = '#data';
+    document.getElementById('up-results').innerHTML = j.results.map(x => x.error
+      ? `<div class="bad">⚠ ${esc(x.file)}: ${esc(x.error)}</div>`
+      : `<div class="ok">✓ ${esc(x.file)}: ${esc(x.label)}, ${x.added} new, ${x.updated} updated${x.from ? ` (${esc(x.from)} to ${esc(x.to)})` : ''}</div>`).join('');
+  } catch (err) { out.innerHTML = `<div class="bad">⚠ ${esc(err.message)}</div>`; }
+}
+async function qbo(action) {
+  const r = await fetch('/api/qbo/' + action, { method: 'POST' });
+  const j = await r.json().catch(() => ({}));
+  if (j.error) alert(j.error);
+  await load();
+}
+
+// ── Routing & load ──
+const PAGES = { overview: renderOverview, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
+function show() {
+  const page = (location.hash || '#overview').slice(1);
+  const p = PAGES[page] ? page : 'overview';
+  document.querySelectorAll('section.page').forEach(s => s.classList.toggle('active', s.id === 'p-' + p));
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + p));
+  if (D) PAGES[p]();
+}
+async function load() {
+  const r = await fetch('/api/dashboard');
+  if (r.status === 401) { location.href = '/login'; return; }
+  D = await r.json();
+  document.getElementById('asof').textContent = `Today ${D.today}`;
+  show();
+}
+addEventListener('hashchange', show);
+load();
+</script>
+</body>
+</html>
