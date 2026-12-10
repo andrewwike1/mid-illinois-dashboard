@@ -78,7 +78,7 @@ app.post('/api/upload', upload.array('files', 20), async (req, res) => {
     try {
       if (!/\.(xlsx|xls|csv)$/i.test(f.originalname)) { results.push({ file: f.originalname, error: 'Not a spreadsheet (.xlsx, .xls or .csv).' }); continue; }
       const parsed = parseUpload(f.buffer, f.originalname);
-      if (!parsed) { results.push({ file: f.originalname, error: 'Didn\'t recognize this file. Upload Docket "Sales by Invoice", "Payments and Refunds" or expense exports, or QuickBooks "Profit and Loss" (by month) or "A/R Aging Summary".' }); continue; }
+      if (!parsed) { results.push({ file: f.originalname, error: 'Didn\'t recognize this file. Upload Docket "Sales by Invoice", "Payments and Refunds", expense exports or the reconciliation workbook, or QuickBooks "Profit and Loss" (by month) or "A/R Aging Summary".' }); continue; }
       results.push({ file: f.originalname, ...(await applyImport(parsed, f.originalname)) });
     } catch (err) {
       console.error(`[Upload] ${f.originalname}: ${err.message}`);

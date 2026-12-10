@@ -4,6 +4,7 @@
 //   Docket  "Sales by Invoice"        → invoices (totals, payments, open balances)
 //   Docket  "Payments and Refunds"    → payments
 //   Docket  expense report            → expenses
+//   Docket reconciliation workbook    → invoices (its "YTD Invoice Detail" sheet)
 //   QuickBooks "Profit and Loss"      → monthly P&L (books)
 //   QuickBooks "A/R Aging Summary"    → receivables by customer and age
 //
@@ -157,6 +158,40 @@ function parseDocketExpenses(rows) {
   return { kind: 'docket-expenses', label: 'Docket — Expenses', expenses };
 }
 
+// The reconciliation workbook built from Docket pulls: one "YTD Invoice Detail" sheet
+// (Invoice # | Invoice Date | Client | Service Address | Job Details | Invoice Total ($) |
+// Amount Collected ($) | Payment Method | Last Payment Date | Payment Status), then a sheet
+// per month repeating the same invoices. Only the YTD sheet is read. It has no invoice id,
+// so invoices are keyed by number, as Docket's own export does when the id is blank.
+// Payments aren't itemized here: upload Docket "Payments and Refunds" for those.
+export function parseReconInvoiceRows(rows) {
+  const h = findHeader(rows, ['invoice #', 'invoice date', 'client', 'invoice total', 'amount collected']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const c = { inv: col('invoice #'), date: col('invoice date'), client: col('client'), details: col('job details'),
+    total: col('invoice total'), paid: col('amount collected') };
+  const invoices = data.map(r => {
+    const number = norm(r[c.inv]).replace(/^#/, '');
+    const date = toISODate(r[c.date]);
+    if (!number || !date || /^total$/i.test(number)) return null;
+    const total = toNumber(r[c.total]), paid = toNumber(r[c.paid]);
+    return {
+      key: number, number, date, customer: firstLine(r[c.client]) || 'Unknown', city: null,
+      lines: serviceLines(String(r[c.details] ?? '').replace(/;\s*/g, '\n')),
+      subtotal: total, convenienceFee: 0, fuelSurcharge: 0, tax: 0,
+      total, paid, balance: Math.round((total - paid) * 100) / 100,
+    };
+  }).filter(Boolean);
+  return invoices.length ? invoices : null;
+}
+
+function parseReconciliation(sheets) {
+  const ytd = sheets.find(s => /ytd invoice detail/i.test(s.name));
+  const invoices = ytd && parseReconInvoiceRows(ytd.rows);
+  if (!invoices) return null;
+  return { kind: 'docket-invoices', label: 'Docket — Reconciliation workbook (invoices)', invoices };
+}
+
 // ── QuickBooks ───────────────────────────────────────────────────────
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -253,6 +288,8 @@ function parseQboAging(rows, sheetText) {
 
 export function parseUpload(buffer, filename) {
   const sheets = readWorkbook(buffer, filename);
+  const recon = parseReconciliation(sheets);
+  if (recon) return recon;
   for (const { rows } of sheets) {
     const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
     const found = parseQboPnl(rows, top) || parseQboAging(rows, top)
