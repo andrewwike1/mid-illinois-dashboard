@@ -7,17 +7,18 @@
 <style>
   :root {
     color-scheme: dark;
-    --bg:#111111; --surface:#1E1E1E; --surface2:#2a2a2a; --border:#333333; --grid:#2e2e2e;
-    --text:#FFFFFF; --text2:#b5b5b5; --muted:#8a8a8a; --accent:#CC0000;
-    /* Chart series (dark-mode steps, validated on #1E1E1E) */
-    --s-revenue:#338ced; --s-expense:#e76624; --s-collected:#00a888;
+    /* Mid-Illinois colors: navy, red and white */
+    --bg:#0b1a33; --surface:#12264a; --surface2:#1a3360; --border:#27457a; --grid:#1d3661;
+    --text:#FFFFFF; --text2:#c9d5ea; --muted:#8fa3c4; --accent:#d22630; --accent-dark:#a81d26;
+    /* Chart series, validated on the navy surface (#12264a) */
+    --s-revenue:#519ced; --s-expense:#ec4647; --s-collected:#00b894;
     /* Status — always with an icon and a word */
     --good:#0aac23; --warn:#fbb315; --bad:#dc3c3d;
   }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-size:14px; }
-  header { display:flex; align-items:center; gap:16px; padding:14px 22px; border-bottom:1px solid var(--border); background:var(--surface); position:sticky; top:0; z-index:10; flex-wrap:wrap; }
-  .logo { font-weight:800; font-size:16px; } .logo span { color:var(--accent); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 22px; border-bottom:3px solid var(--accent); background:#081428; position:sticky; top:0; z-index:10; flex-wrap:wrap; }
+  .logo { font-weight:800; font-size:16px; letter-spacing:0.2px; } .logo span { color:var(--accent); }
   nav { display:flex; gap:4px; flex-wrap:wrap; }
   nav a { color:var(--text2); text-decoration:none; padding:7px 12px; border-radius:7px; font-size:13px; font-weight:600; }
   nav a.active { background:var(--accent); color:#fff; }
@@ -49,9 +50,9 @@
   .tag { display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:var(--surface2); color:var(--text2); margin-left:6px; }
   .note { font-size:12px; color:var(--text2); background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin-bottom:14px; line-height:1.5; }
   .note.warn { border-color:#7a5a12; }
-  #tip { position:fixed; pointer-events:none; background:#000e; border:1px solid var(--border); border-radius:7px; padding:7px 9px; font-size:12px; line-height:1.45; display:none; z-index:50; max-width:260px; }
+  #tip { position:fixed; pointer-events:none; background:#06101fee; border:1px solid var(--border); border-radius:7px; padding:7px 9px; font-size:12px; line-height:1.45; display:none; z-index:50; max-width:260px; }
   .drop { border:2px dashed var(--border); border-radius:12px; padding:26px; text-align:center; color:var(--text2); cursor:pointer; }
-  .drop.over { border-color:var(--accent); background:#cc000014; }
+  .drop.over { border-color:var(--accent); background:#d2263018; }
   .btn { background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   .ok { color:var(--good); } .bad { color:var(--bad); }
