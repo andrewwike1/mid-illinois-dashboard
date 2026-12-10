@@ -160,10 +160,10 @@ function parseDocketExpenses(rows) {
 // ── QuickBooks ───────────────────────────────────────────────────────
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-// "Jan 2026", "January 2026", "Jan 1 - Jan 31, 2026", "Jan. 2026" → "2026-01"
+// "Jan 2026", "January 2026", "Jan 1 - Jan 31, 2026", "Dec 1-10, 2026", "Jan. 2026" → "2026-01"
 export function monthKey(label) {
   const s = low(label);
-  const m = s.match(/([a-z]{3})[a-z.]*\s*(?:\d{1,2}\s*-\s*[a-z]{3}[a-z.]*\s*\d{1,2},?\s*)?(\d{4})/);
+  const m = s.match(/([a-z]{3})[a-z.]*\s*(?:\d{1,2}\s*-\s*(?:[a-z]{3}[a-z.]*\s*)?\d{1,2},?\s*)?(\d{4})/);
   if (!m) return null;
   const i = MONTHS.indexOf(m[1]);
   return i < 0 ? null : `${m[2]}-${String(i + 1).padStart(2, '0')}`;
@@ -184,10 +184,12 @@ const TOTALS = {
 
 // Profit and Loss with one column per month (QuickBooks: "Display columns by: Months").
 export function parseQboPnlRows(rows) {
+  // The header row has months past column A. The report's date line ("January 1 - December 10, 2026")
+  // sits in column A, so it isn't mistaken for the header; take the row with the most month columns.
   let h = -1, months = [];
   for (let i = 0; i < Math.min(rows.length, 12); i++) {
-    const ks = (rows[i] || []).map((c, j) => ({ j, k: monthKey(c) })).filter(x => x.k);
-    if (ks.length >= 1) { h = i; months = ks; break; }
+    const ks = (rows[i] || []).map((c, j) => ({ j, k: j > 0 ? monthKey(c) : null })).filter(x => x.k);
+    if (ks.length > months.length) { h = i; months = ks; }
   }
   if (h < 0) return null;
   const totals = {}, accounts = [];
