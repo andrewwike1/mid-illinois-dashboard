@@ -188,6 +188,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     booksCashFlow: db.qboLive?.cashflow ? { ...db.qboLive.cashflow, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboCashFlow,
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
     industry: industryCompare(Object.values(db.invoices)),
+    costs: operatingCosts(Object.values(db.invoices), db.qboLive?.pnl || db.qboPnl, today),
     uploads: db.uploads.slice(0, 20),
   };
 }
@@ -311,4 +312,60 @@ export function industryCompare(invoices) {
     bench: { source: BM.SOURCE, customerMix: BM.CUSTOMER_MIX, sizeMix: BM.SIZE_MIX, rentalDays: BM.RENTAL_DAYS, addons: BM.ADDONS,
       tasksPerDriverDay: BM.TASKS_PER_DRIVER_DAY, onlineBooking: BM.ONLINE_BOOKING_PCT },
   };
+}
+
+// ── Operating costs: landfill (tonnage) and truck ────────────────────
+// Costs come from the QuickBooks P&L by account; activity (drop-offs, exchanges, overweight
+// charges) from Docket invoices. QuickBooks only records the dollars paid to Waste Management
+// and Republic, not tons, so cost per ton needs the haulers' ticket detail.
+const DISPOSAL_ACCT = /waste disposal|landfill|tipping|dump fee|disposal/i;
+const TRUCK_ACCT = /vehicle|truck|fuel|\bgas\b|diesel|tires?|auto\b/i;
+// Jan–Sep 2026 went into QuickBooks as one opening entry dated Sep 30, so months before
+// October can't be split. Per-unit averages use complete months from here on.
+const BOOKS_CLEAN_FROM = '2026-10';
+
+export function operatingCosts(invoices, pnl, today) {
+  if (!pnl?.accounts) return null;
+  const pick = re => pnl.accounts.filter(a => (a.section === 'cogs' || a.section === 'expenses') && re.test(a.account));
+  const disposalAccts = pick(DISPOSAL_ACCT), truckAccts = pick(TRUCK_ACCT);
+  const sumAt = (accts, m) => accts.reduce((t, a) => t + (a.values[m] || 0), 0);
+  const thisMonth = today.slice(0, 7);
+
+  const act = {};
+  for (const i of invoices) {
+    if (!(i.total > 0)) continue;
+    const m = i.date.slice(0, 7), a = act[m] = act[m] || { dropOffs: 0, exchanges: 0, overweight: 0, overweightBilled: 0, revenue: 0 };
+    if (i.lines.some(l => l.category === 'Rental (drop-off)')) a.dropOffs++;
+    if (i.lines.some(l => l.category === 'Exchange')) a.exchanges++;
+    if (i.lines.some(l => l.category === 'Overweight')) {
+      a.overweight++;
+      if (i.lines.every(l => l.category === 'Overweight')) a.overweightBilled += i.total;
+    }
+    a.revenue += i.total;
+  }
+  const months = [...new Set([...Object.keys(act), ...pnl.months.filter(m => sumAt(disposalAccts, m) || sumAt(truckAccts, m))])].sort();
+  const rows = months.map(m => {
+    const a = act[m] || { dropOffs: 0, exchanges: 0, overweight: 0, overweightBilled: 0, revenue: 0 };
+    const disposal = r2(sumAt(disposalAccts, m)), truck = r2(sumAt(truckAccts, m));
+    const hauls = a.dropOffs + a.exchanges;          // each one is a full can going to the landfill
+    const tasks = a.dropOffs * 2 + a.exchanges;      // pick-ups aren't invoiced: one per drop-off
+    const clean = m >= BOOKS_CLEAN_FROM, complete = m < thisMonth;
+    return { month: m, ...a, revenue: r2(a.revenue), overweightBilled: r2(a.overweightBilled), hauls, tasks, disposal, truck,
+      disposalPerHaul: clean && complete && hauls ? r2(disposal / hauls) : null, truckPerTask: clean && complete && tasks ? r2(truck / tasks) : null,
+      lumped: !clean, partial: !complete };
+  });
+  const avgRows = rows.filter(r => !r.lumped && !r.partial);
+  const tot = k => avgRows.reduce((t, r) => t + r[k], 0);
+  const avg = avgRows.length ? {
+    months: avgRows.map(r => r.month),
+    disposalPerHaul: tot('hauls') ? r2(tot('disposal') / tot('hauls')) : null,
+    disposalPctRevenue: tot('revenue') ? r2(tot('disposal') / tot('revenue') * 100) : null,
+    truckPerTask: tot('tasks') ? r2(tot('truck') / tot('tasks')) : null,
+    truckPerMonth: r2(tot('truck') / avgRows.length),
+    disposalPerMonth: r2(tot('disposal') / avgRows.length),
+    overweightPerHaul: tot('hauls') ? r2(tot('overweight') / tot('hauls') * 100) : null,
+  } : null;
+  const byAccount = accts => accts.map(a => ({ account: a.account, total: r2(Object.values(a.values).reduce((t, v) => t + v, 0)) }));
+  return { rows, avg, cleanFrom: BOOKS_CLEAN_FROM, disposalAccounts: byAccount(disposalAccts), truckAccounts: byAccount(truckAccts),
+    source: pnl.source || 'upload' };
 }

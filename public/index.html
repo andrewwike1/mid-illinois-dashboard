@@ -70,6 +70,7 @@
     <a href="#ar">A/R</a>
     <a href="#forecast">Forecast</a>
     <a href="#customers">Customers &amp; Services</a>
+    <a href="#costs">Operating costs</a>
     <a href="#industry">vs Industry</a>
     <a href="#data">Data</a>
   </nav>
@@ -78,6 +79,7 @@
 <main>
   <section class="page" id="p-overview"></section>
   <section class="page" id="p-books"></section>
+  <section class="page" id="p-costs"></section>
   <section class="page" id="p-industry"></section>
   <section class="page" id="p-ar"></section>
   <section class="page" id="p-forecast"></section>
@@ -331,6 +333,54 @@ function cmpBars(rows, { max, fmt = v => v.toFixed(1) + '%' } = {}) {
 const cmpLegend = () => legend([[css('--s-revenue'), 'Mid-Illinois'], [css('--text2'), 'Midwest haulers'], [css('--muted'), 'All US haulers']]);
 const range = r => r ? `${usd(r[0])}–${usd(r[1])}` : '—';
 
+function renderCosts() {
+  const el = document.getElementById('p-costs'), c = D.costs;
+  if (!c) { el.innerHTML = `<div class="card"><h2>Operating costs</h2><div class="note">Needs the QuickBooks Profit and Loss by month. Connect QuickBooks or upload it on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`; return; }
+  const a = c.avg, money0 = v => v == null ? '—' : usd(v);
+  const clean = c.rows.filter(r => !r.lumped);
+  const lumpRow = c.rows.filter(r => r.lumped && (r.disposal || r.truck)).at(-1);
+  const accts = list => list.map(x => `${esc(x.account)} (${usd(x.total)})`).join(', ') || 'none found';
+  const span = a ? (a.months.length > 1 ? `${monthName(a.months[0], true)} – ${monthName(a.months.at(-1), true)}` : monthName(a.months[0], true)) : '';
+  el.innerHTML = `
+    <div class="card">
+      <h2>Landfill (tonnage) and truck costs</h2>
+      <p class="sub">Costs from the QuickBooks P&amp;L, set against the work in Docket invoices. A haul is a drop-off or an exchange: each one ends with a full can going to the landfill. Driver tasks count drop-offs, exchanges and one pick-up per drop-off.</p>
+      ${a ? `<div class="grid tiles">
+        ${tile(money0(a.disposalPerHaul), 'Landfill cost per haul', `Average over ${span}`)}
+        ${tile(a.disposalPctRevenue != null ? a.disposalPctRevenue.toFixed(0) + '%' : '—', 'Landfill cost as share of revenue', `${usd(a.disposalPerMonth)} a month`)}
+        ${tile(money0(a.truckPerTask), 'Truck cost per driver task', `${usd(a.truckPerMonth)} a month`)}
+        ${tile(a.overweightPerHaul != null ? a.overweightPerHaul.toFixed(0) + '%' : '—', 'Hauls with an overweight charge', 'Overweight fees are how tonnage gets billed back')}
+      </div>` : '<div class="note">No complete month since QuickBooks started recording month by month yet.</div>'}
+      <div class="note" style="margin-top:12px">QuickBooks holds Jan–Sep 2026 as one opening entry dated Sep 30, so averages use complete months from ${monthName(c.cleanFrom, true)} on. Waste Management is paid by ACH a few weeks after the dumps, so a single month can run high or low: the average over several months is the fairer number. The current month is left out until it closes.</div>
+    </div>
+
+    ${clean.length ? `<div class="card">
+      <h2>By month</h2>
+      ${legend([[css('--s-expense'), 'Landfill'], [css('--s-revenue'), 'Truck']])}
+      ${columns({ cats: clean.map(r => ({ label: monthName(r.month) })), labelLast: false,
+        series: [{ color: css('--s-expense'), values: clean.map(r => r.disposal) }, { color: css('--s-revenue'), values: clean.map(r => r.truck) }],
+        fmtTip: i => { const r = clean[i]; return `<b>${monthName(r.month, true)}${r.partial ? ' (so far)' : ''}</b><br>Landfill ${usd(r.disposal)} · ${r.hauls} hauls<br>Truck ${usd(r.truck)} · ${r.tasks} tasks`; } })}
+    </div>` : ''}
+
+    <div class="card">
+      <h2>Monthly detail</h2>
+      <div style="overflow-x:auto"><table>
+        <tr><th>Month</th><th class="num">Hauls</th><th class="num">Overweight charges</th><th class="num">Landfill cost</th><th class="num">Per haul</th><th class="num">Driver tasks</th><th class="num">Truck cost</th><th class="num">Per task</th></tr>
+        ${c.rows.map(r => `<tr><td>${monthName(r.month, true)}${r.partial ? ' <span class="tag">so far</span>' : ''}${r === lumpRow ? ' <span class="tag">Jan–Sep in one entry</span>' : ''}</td>
+          <td class="num">${r.hauls}</td><td class="num">${r.overweight}</td>
+          <td class="num">${r.lumped && r !== lumpRow ? '—' : usd(r.disposal)}</td><td class="num">${money0(r.disposalPerHaul)}</td>
+          <td class="num">${r.tasks}</td>
+          <td class="num">${r.lumped && r !== lumpRow ? '—' : usd(r.truck)}</td><td class="num">${money0(r.truckPerTask)}</td></tr>`).join('')}
+      </table></div>
+      <p class="sub" style="margin-top:8px">Landfill accounts: ${accts(c.disposalAccounts)}. Truck accounts: ${accts(c.truckAccounts)}. Not included: QuickBooks has no fuel or truck-insurance account for this company, and interest on the equipment loans sits in Interest expense with the other notes.</p>
+    </div>
+
+    <div class="card">
+      <h2>Cost per ton</h2>
+      <div class="note">QuickBooks records what was paid to Waste Management and Republic, not how many tons. Waste Management's ticket detail (the weight of each dump, in the My WM account) would give tons per haul, cost per ton and how much of the tonnage the overweight fees cover. Not set up yet.</div>
+    </div>`;
+}
+
 function renderIndustry() {
   const x = D.industry, el = document.getElementById('p-industry');
   if (!x) { el.innerHTML = `<div class="card"><h2>Compared with the industry</h2><div class="note">Needs Docket invoices. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`; return; }
@@ -583,7 +633,7 @@ async function qbo(action) {
 }
 
 // ── Routing & load ──
-const PAGES = { overview: renderOverview, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
+const PAGES = { overview: renderOverview, costs: renderCosts, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
 function show() {
   const page = (location.hash || '#overview').slice(1);
   const p = PAGES[page] ? page : 'overview';
