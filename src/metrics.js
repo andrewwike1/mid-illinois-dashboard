@@ -4,6 +4,8 @@
 // is the books of record; when its P&L is available it's shown alongside, so the two
 // can be compared.
 
+import * as BM from './benchmarks.js';
+
 const r2 = v => Math.round(v * 100) / 100;
 const sum = (a, f = x => x) => a.reduce((s, x) => s + (f(x) || 0), 0);
 const monthOf = d => String(d).slice(0, 7);
@@ -185,6 +187,124 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     booksBalance: db.qboLive?.balance ? { ...db.qboLive.balance, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboBalance,
     booksCashFlow: db.qboLive?.cashflow ? { ...db.qboLive.cashflow, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboCashFlow,
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
+    industry: industryCompare(Object.values(db.invoices)),
     uploads: db.uploads.slice(0, 20),
+  };
+}
+
+// ── Industry comparison ──────────────────────────────────────────────
+// Mid-Illinois figures shaped like the benchmark report's, from Docket invoices.
+// Invoices say what was done (drop-off, exchange, overweight) and the size, but not how
+// long a dumpster stayed out or how the order came in, so those comparisons are left out.
+
+// Customer type from the name. Docket has no customer-type field, so this reads business
+// words in the name; anyone without one counts as residential, which overstates residential
+// a little (sole-proprietor contractors billed under a person's name).
+const BROKER = /dumpster|disposal|waste|junk|haul/i;
+const CONTRACTOR = /roof|construct|contract|build|remodel|restor|renovat|handyman|painting|plumbing|electric|landscap|excavat|demoli|homes?\b|siding|gutter|concrete|flooring|carpentry|hvac|heating|cooling|cabinet|drywall|masonry|exteriors?|interiors?/i;
+const COMMERCIAL = /\b(llc|inc|corp|co|company|ltd)\b\.?|industr|services?\b|realty|real estate|propert|management|apartments?|suite|church|school|city of|village of|county|bank|hotel|motel|restaurant|clinic|hospital|association|partners|group|enterprises?|commercial|place\b/i;
+export function customerType(name) {
+  const n = String(name || '');
+  if (PEERLESS.test(n)) return 'peerless';
+  if (BROKER.test(n)) return 'broker';
+  if (CONTRACTOR.test(n)) return 'contractor';
+  if (COMMERCIAL.test(n)) return 'commercial';
+  return 'residential';
+}
+
+const sizeOf = item => { const m = String(item).toLowerCase().match(/(\d+)\s*(yard|yd)/); return m ? Number(m[1]) : null; };
+const ADDON_OF = l => {
+  if (l.category === 'Overweight') return 'overweight';
+  if (l.category === 'Fuel fee') return 'fuel';
+  if (/extension|extra day|additional day/i.test(l.item)) return 'extension';
+  if (/trip|dry run/i.test(l.item)) return 'trip';
+  if (/relocat|reposition|move/i.test(l.item)) return 'relocation';
+  return null;
+};
+const quantile = (sorted, q) => { if (!sorted.length) return null; const i = (sorted.length - 1) * q, lo = Math.floor(i); return sorted[lo] + (sorted[Math.min(lo + 1, sorted.length - 1)] - sorted[lo]) * (i - lo); };
+function weekdaysBetween(a, b) {
+  let n = 0; const d = new Date(a + 'T12:00:00Z'), end = new Date(b + 'T12:00:00Z');
+  for (; d <= end; d.setUTCDate(d.getUTCDate() + 1)) { const w = d.getUTCDay(); if (w > 0 && w < 6) n++; }
+  return n;
+}
+
+export function industryCompare(invoices) {
+  const inv = invoices.filter(i => i.total > 0);
+  if (!inv.length) return null;
+  const dates = inv.map(i => i.date).sort();
+  const from = dates[0], to = dates.at(-1);
+  const isRental = i => i.lines.some(l => l.category === 'Rental (drop-off)');
+  const isExchange = i => i.lines.some(l => l.category === 'Exchange');
+
+  // Dumpster sizes: drop-offs and exchanges that name a size.
+  const sizes = {};
+  let sized = 0;
+  for (const i of inv) for (const l of i.lines) {
+    if (l.category !== 'Rental (drop-off)' && l.category !== 'Exchange') continue;
+    const s = sizeOf(l.item); if (!s) continue;
+    sizes[s] = (sizes[s] || 0) + 1; sized++;
+  }
+  const sizeMix = Object.fromEntries(Object.entries(sizes).map(([k, v]) => [k, r2(v / sized * 100)]));
+
+  // Price per rental: invoices for one drop-off of one size, with nothing else on them but
+  // fuel or convenience fees (overweight or extra days would inflate the price). Peerless is
+  // left out: intercompany billing isn't market pricing.
+  const pricesBySize = {};
+  for (const i of inv) {
+    if (PEERLESS.test(i.customer)) continue;
+    const drops = i.lines.filter(l => l.category === 'Rental (drop-off)');
+    if (drops.length !== 1 || i.lines.some(l => !['Rental (drop-off)', 'Fuel fee', 'Convenience fee'].includes(l.category))) continue;
+    const s = sizeOf(drops[0].item); if (!s) continue;
+    (pricesBySize[s] = pricesBySize[s] || []).push(i.total);
+  }
+  const pricing = Object.entries(pricesBySize).filter(([, v]) => v.length >= 5).map(([size, v]) => {
+    const s = v.sort((a, b) => a - b);
+    return { size: Number(size), count: s.length, median: r2(quantile(s, 0.5)), p25: r2(quantile(s, 0.25)), p75: r2(quantile(s, 0.75)),
+      midwest: BM.PRICES.midwest[size] || null, national: BM.PRICES.national[size] || null };
+  }).sort((a, b) => a.size - b.size);
+
+  // Customer mix, by rentals (the report's measure) and by revenue.
+  const mix = {}, tot = { rentals: 0, revenue: 0 };
+  for (const i of inv) {
+    const t = customerType(i.customer);
+    const m = mix[t] = mix[t] || { rentals: 0, revenue: 0, customers: new Set() };
+    const n = i.lines.filter(l => l.category === 'Rental (drop-off)' || l.category === 'Exchange').length;
+    m.rentals += n; tot.rentals += n; m.revenue += i.total; tot.revenue += i.total; m.customers.add(i.customer);
+  }
+  const customerMix = Object.fromEntries(Object.entries(mix).map(([k, m]) => [k, {
+    rentalsPct: tot.rentals ? r2(m.rentals / tot.rentals * 100) : 0, revenuePct: r2(m.revenue / tot.revenue * 100),
+    customers: m.customers.size, examples: [...m.customers].slice(0, 6),
+  }]));
+
+  // Add-on fees: how often each is charged (the invoices don't split a mixed invoice's total
+  // by line, so this is a count of charges, not dollars), and how often a rental draws an
+  // overweight charge.
+  const addonCounts = { overweight: 0, fuel: 0, extension: 0, trip: 0, relocation: 0 };
+  let addonOnlyOverweight = 0, overweightInvoices = 0;
+  for (const i of inv) {
+    let ow = false;
+    for (const l of i.lines) { const a = ADDON_OF(l); if (a) addonCounts[a] += l.qty || 1; if (a === 'overweight') ow = true; }
+    if (ow) { overweightInvoices++; if (i.lines.every(l => l.category === 'Overweight')) addonOnlyOverweight += i.total; }
+  }
+  const rentals = inv.filter(isRental).length, exchanges = inv.filter(isExchange).length;
+  const overweightCharged = inv.filter(i => i.lines.some(l => l.category === 'Overweight') && i.lines.every(l => l.category === 'Overweight'));
+  const owSorted = overweightCharged.map(i => i.total).sort((a, b) => a - b);
+
+  // Driver work: each drop-off is later picked up, so tasks ≈ drop-offs × 2 + exchanges.
+  // Pick-ups aren't invoiced, so they're estimated. Per weekday in the period.
+  const weekdays = weekdaysBetween(from, to);
+  const tasks = rentals * 2 + exchanges;
+
+  return {
+    from, to, invoices: inv.length, rentals, exchanges,
+    sizeMix, sizedRentals: sized,
+    pricing,
+    customerMix, mixBasis: tot.rentals,
+    addons: { counts: addonCounts, overweightInvoices, overweightPerRental: rentals ? r2(overweightInvoices / rentals * 100) : null,
+      overweightMedian: owSorted.length ? r2(quantile(owSorted, 0.5)) : null, overweightOnlyRevenue: r2(addonOnlyOverweight) },
+    tasks: { total: tasks, weekdays, perWeekday: weekdays ? r2(tasks / weekdays) : null,
+      dropOffs: rentals, exchanges, pickUpsEstimated: rentals },
+    bench: { source: BM.SOURCE, customerMix: BM.CUSTOMER_MIX, sizeMix: BM.SIZE_MIX, rentalDays: BM.RENTAL_DAYS, addons: BM.ADDONS,
+      tasksPerDriverDay: BM.TASKS_PER_DRIVER_DAY, onlineBooking: BM.ONLINE_BOOKING_PCT },
   };
 }

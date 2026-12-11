@@ -70,6 +70,7 @@
     <a href="#ar">A/R</a>
     <a href="#forecast">Forecast</a>
     <a href="#customers">Customers &amp; Services</a>
+    <a href="#industry">vs Industry</a>
     <a href="#data">Data</a>
   </nav>
   <div class="hdr-right"><span id="asof"></span><a href="/logout">Sign out</a></div>
@@ -77,6 +78,7 @@
 <main>
   <section class="page" id="p-overview"></section>
   <section class="page" id="p-books"></section>
+  <section class="page" id="p-industry"></section>
   <section class="page" id="p-ar"></section>
   <section class="page" id="p-forecast"></section>
   <section class="page" id="p-customers"></section>
@@ -315,6 +317,115 @@ function cashFlowSection(cf, bs) {
     </div>`;
 }
 
+// ── vs Industry ──
+// Mid-Illinois against Docket's 2026 benchmark report: Midwest first (our region), national alongside.
+function cmpBars(rows, { max, fmt = v => v.toFixed(1) + '%' } = {}) {
+  const C = { us: css('--s-revenue'), mw: css('--text2'), na: css('--muted') };
+  const m = max || Math.max(1, ...rows.flatMap(r => [r.us, r.mw, r.na].filter(v => v != null)));
+  const bar = (v, c, who) => v == null ? '' : `<div style="display:flex;align-items:center;gap:6px;margin:1px 0" data-tip="${esc(who)}: ${esc(fmt(v))}">
+      <div style="height:9px;width:${Math.max(0.4, v / m * 80)}%;background:${c};border-radius:0 3px 3px 0"></div><span style="font-size:11px;color:var(--text2);font-variant-numeric:tabular-nums">${fmt(v)}</span></div>`;
+  return `<div>${rows.map(r => `<div style="display:grid;grid-template-columns:minmax(110px,26%) 1fr;gap:10px;align-items:center;margin:7px 0">
+      <div style="font-size:12.5px;color:var(--text2)">${esc(r.label)}</div>
+      <div>${bar(r.us, C.us, 'Mid-Illinois')}${bar(r.mw, C.mw, 'Midwest')}${bar(r.na, C.na, 'National')}</div></div>`).join('')}</div>`;
+}
+const cmpLegend = () => legend([[css('--s-revenue'), 'Mid-Illinois'], [css('--text2'), 'Midwest haulers'], [css('--muted'), 'All US haulers']]);
+const range = r => r ? `${usd(r[0])}–${usd(r[1])}` : '—';
+
+function renderIndustry() {
+  const x = D.industry, el = document.getElementById('p-industry');
+  if (!x) { el.innerHTML = `<div class="card"><h2>Compared with the industry</h2><div class="note">Needs Docket invoices. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`; return; }
+  const b = x.bench, day = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const cm = x.customerMix, pc = k => cm[k]?.rentalsPct ?? 0;
+  const b2bUs = pc('contractor') + pc('commercial') + pc('peerless'), b2bMw = b.customerMix.midwest.contractor + b.customerMix.midwest.commercial;
+  const sizes = [10, 15, 20, 30, 40];
+  const topSize = Object.entries(x.sizeMix).sort((a, c) => c[1] - a[1])[0];
+  const p15 = x.pricing.find(p => p.size === 15) || x.pricing[0];
+  const where = (v, r) => !r ? '' : v < r[0] ? 'below' : v > r[1] ? 'above' : 'within';
+  const ad = x.addons.counts, adTot = Object.values(ad).reduce((s, v) => s + v, 0) || 1;
+  const mwAd = b.addons.midwest, mwAdTot = Object.values(mwAd).reduce((s, v) => s + v, 0);
+  const naAd = b.addons.national, naAdTot = Object.values(naAd).reduce((s, v) => s + v, 0);
+  const adRows = [['overweight', 'Overweight'], ['fuel', 'Fuel surcharge'], ['extension', 'Extra days / extension'], ['trip', 'Trip / dry run'], ['relocation', 'Relocation']]
+    .map(([k, l]) => ({ label: l, us: ad[k] / adTot * 100, mw: mwAd[k] / mwAdTot * 100, na: naAd[k] / naAdTot * 100 }));
+  const perDriver = b.tasksPerDriverDay.national;
+
+  // Plain-language takeaways, worked out from the numbers rather than written in.
+  const take = [];
+  if (topSize) take.push(`<b>Fleet:</b> ${Math.round(topSize[1])}% of our rentals are ${topSize[0]}-yards. Midwest haulers rent 20-yards most (${b.sizeMix.midwest[20]}%), and only ${b.sizeMix.midwest[15]}% are 15-yards. A few 20-yards would cover the size customers in our region ask for most.`);
+  if (p15) take.push(`<b>Price:</b> our typical ${p15.size}-yard drop-off is ${usd(p15.median)}, ${where(p15.median, p15.midwest?.[7])} the Midwest 7-day range (${range(p15.midwest?.[7])}) and ${where(p15.median, p15.national?.[7])} the national one (${range(p15.national?.[7])}).`);
+  take.push(`<b>Customers:</b> businesses (contractors, commercial and Peerless) are about ${Math.round(b2bUs)}% of our rentals, against ${Math.round(b2bMw)}% for Midwest haulers. ${b2bUs < b2bMw ? 'More contractor accounts is the gap the report points to.' : ''}`);
+  if (ad.trip === 0) take.push(`<b>Fees:</b> we haven't charged a trip or dry-run fee in this period. Midwest haulers get ${Math.round(mwAd.trip / mwAdTot * 100)}% of their add-on revenue from it (wasted trips when the site is blocked or the customer isn't ready).`);
+  take.push(`<b>Overweight:</b> ${Math.round(x.addons.overweightPerRental)}% of rentals drew an overweight charge (median ${usd(x.addons.overweightMedian)}). The report calls weight enforcement the biggest add-on opportunity, about ${Math.round(mwAd.overweight / mwAdTot * 100)}% of Midwest add-on revenue.`);
+
+  el.innerHTML = `
+    <div class="card">
+      <h2>Compared with the industry</h2>
+      <p class="sub">Mid-Illinois Docket invoices ${day(x.from)} – ${day(x.to)} (${x.invoices} invoices, ${x.rentals} drop-offs) against the ${esc(b.source.title)}: ${esc(b.source.sample)}. We're in its <b>Midwest</b> region; national figures are shown too. The report is Docket's data, for our own comparison here.</p>
+      <ul style="margin:6px 0 0 18px;padding:0;line-height:1.65;font-size:13.5px">${take.map(t => `<li>${t}</li>`).join('')}</ul>
+    </div>
+
+    <div class="card">
+      <h2>Price per rental</h2>
+      <p class="sub">Ours: invoices for a single drop-off with nothing else on them but fuel or convenience fees (overweight or extra days left out), Peerless excluded. "Typical" is the middle half of those prices. Docket doesn't record how many days a drop-off includes, so the Midwest 7-day range is the comparison; 10- and 14-day are shown for reference.</p>
+      <div style="overflow-x:auto"><table>
+        <tr><th>Size</th><th class="num">Rentals</th><th class="num">Our median</th><th class="num">Our typical</th><th class="num">Midwest 7-day</th><th>vs Midwest 7-day</th><th class="num">Midwest 10-day</th><th class="num">Midwest 14-day</th><th class="num">National 7-day</th></tr>
+        ${x.pricing.map(p => `<tr><td>${p.size}-yard</td><td class="num">${p.count}</td><td class="num"><b>${usd(p.median)}</b></td><td class="num">${usd(p.p25)}–${usd(p.p75)}</td><td class="num">${range(p.midwest?.[7])}</td><td>${where(p.median, p.midwest?.[7])}</td><td class="num">${range(p.midwest?.[10])}</td><td class="num">${range(p.midwest?.[14])}</td><td class="num">${range(p.national?.[7])}</td></tr>`).join('')}
+      </table></div>
+      <p class="sub" style="margin-top:8px">The report's ranges are past market prices for benchmarking, not prices to match or coordinate on.</p>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr))">
+      <div class="card">
+        <h2>Dumpster sizes rented</h2>
+        <p class="sub">Share of drop-offs and exchanges by size (${x.sizedRentals} that name a size).</p>
+        ${cmpLegend()}
+        ${cmpBars(sizes.map(s => ({ label: `${s}-yard`, us: x.sizeMix[s] ?? 0, mw: b.sizeMix.midwest[s], na: b.sizeMix.national[s] })), { max: 100 })}
+      </div>
+      <div class="card">
+        <h2>Who rents from us</h2>
+        <p class="sub">Share of rentals by customer type. Docket has no customer-type field, so it's read from the name: anyone without a business word counts as residential, which overstates residential a little.</p>
+        ${cmpLegend()}
+        ${cmpBars([
+          { label: 'Contractors', us: pc('contractor'), mw: b.customerMix.midwest.contractor, na: b.customerMix.national.contractor },
+          { label: 'Peerless (contractor)', us: pc('peerless'), mw: null, na: null },
+          { label: 'Commercial', us: pc('commercial'), mw: b.customerMix.midwest.commercial, na: b.customerMix.national.commercial },
+          { label: 'Residential', us: pc('residential'), mw: b.customerMix.midwest.residential, na: b.customerMix.national.residential },
+          { label: 'Brokers', us: pc('broker'), mw: b.customerMix.midwest.broker, na: b.customerMix.national.broker },
+          { label: 'Other', us: 0, mw: b.customerMix.midwest.other, na: b.customerMix.national.other },
+        ], { max: 70 })}
+        <details class="tbl"><summary>Which customers counted as businesses</summary><table>
+          ${['contractor', 'commercial', 'broker'].filter(k => cm[k]).map(k => `<tr><th style="width:110px">${k[0].toUpperCase() + k.slice(1)}</th><td>${cm[k].customers} customers, e.g. ${cm[k].examples.map(esc).join(', ')}</td></tr>`).join('')}
+        </table></details>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr))">
+      <div class="card">
+        <h2>Add-on fees</h2>
+        <p class="sub">Mix of the five add-on fees the report tracks. Ours is by number of charges (a mixed invoice's total isn't split by line); the report's is by revenue, so treat this as a rough comparison.</p>
+        ${cmpLegend()}
+        ${cmpBars(adRows, { max: 100 })}
+        <p class="sub" style="margin-top:8px">${x.addons.overweightInvoices} invoices carried an overweight charge: ${Math.round(x.addons.overweightPerRental)} for every 100 drop-offs, median ${usd(x.addons.overweightMedian)} when billed on its own.</p>
+      </div>
+      <div class="card">
+        <h2>Driver work</h2>
+        <p class="sub">The report's average is ${perDriver} tasks per driver per day (drop-off ${b.tasksPerDriverDay.mix.dropOff}, pick-up ${b.tasksPerDriverDay.mix.pickUp}, exchange ${b.tasksPerDriverDay.mix.exchange}). Ours is for the whole operation: drop-offs and exchanges from invoices, and one pick-up per drop-off (pick-ups aren't invoiced).</p>
+        <div class="grid tiles">
+          ${tile(x.tasks.perWeekday.toFixed(1), 'Tasks per weekday, all trucks', `${x.tasks.total} tasks over ${x.tasks.weekdays} weekdays`)}
+          ${tile(perDriver.toFixed(2), 'Industry, per driver per day', `With one truck running, we're ${x.tasks.perWeekday >= perDriver ? 'above' : 'below'} it`)}
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Not compared</h2>
+      <p class="sub">The report also covers these, but Docket's invoice exports don't hold what's needed:</p>
+      <ul style="margin:0 0 0 18px;padding:0;line-height:1.6;font-size:13px;color:var(--text2)">
+        <li><b>How long dumpsters stay out</b> (Midwest 15-yard: ${b.rentalDays.midwest[15]} days, 20-yard: ${b.rentalDays.midwest[20]} days). Needs drop-off and pick-up dates per rental.</li>
+        <li><b>Online bookings</b> (Midwest ${b.onlineBooking.midwest}% of rentals, national ${b.onlineBooking.national}%). Needs how each order came in.</li>
+      </ul>
+    </div>`;
+}
+
 function renderAR() {
   const a = D.ar, qa = D.booksAging;
   const buckets = [['0–30 days', a.current], ['31–60 days', a.d31_60], ['61–90 days', a.d61_90], ['Over 90 days', a.d90]];
@@ -471,7 +582,7 @@ async function qbo(action) {
 }
 
 // ── Routing & load ──
-const PAGES = { overview: renderOverview, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
+const PAGES = { overview: renderOverview, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
 function show() {
   const page = (location.hash || '#overview').slice(1);
   const p = PAGES[page] ? page : 'overview';
