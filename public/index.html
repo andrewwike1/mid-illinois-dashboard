@@ -354,6 +354,7 @@ function renderIndustry() {
   if (p15) take.push(`<b>Price:</b> our typical ${p15.size}-yard drop-off is ${usd(p15.median)}, ${where(p15.median, p15.midwest?.[7])} the Midwest 7-day range (${range(p15.midwest?.[7])}) and ${where(p15.median, p15.national?.[7])} the national one (${range(p15.national?.[7])}).`);
   take.push(`<b>Customers:</b> businesses (contractors, commercial and Peerless) are about ${Math.round(b2bUs)}% of our rentals, against ${Math.round(b2bMw)}% for Midwest haulers. ${b2bUs < b2bMw ? 'More contractor accounts is the gap the report points to.' : ''}`);
   if (ad.trip === 0) take.push(`<b>Fees:</b> we haven't charged a trip or dry-run fee in this period. Midwest haulers get ${Math.round(mwAd.trip / mwAdTot * 100)}% of their add-on revenue from it (wasted trips when the site is blocked or the customer isn't ready).`);
+  if (x.tasks.perDriver) take.push(`<b>Driver load:</b> our one driver handles about ${x.tasks.perDriver.toFixed(1)} tasks a weekday, ${Math.abs(Math.round((x.tasks.perDriver / perDriver - 1) * 100))}% ${x.tasks.perDriver >= perDriver ? 'more than' : 'less than'} the industry's ${perDriver} per driver. ${x.tasks.perDriver >= perDriver ? 'The truck is busier than average, so more growth means a second driver or tighter routing.' : 'There is room for more work on the current truck.'}`);
   take.push(`<b>Overweight:</b> ${Math.round(x.addons.overweightPerRental)}% of rentals drew an overweight charge (median ${usd(x.addons.overweightMedian)}). The report calls weight enforcement the biggest add-on opportunity, about ${Math.round(mwAd.overweight / mwAdTot * 100)}% of Midwest add-on revenue.`);
 
   el.innerHTML = `
@@ -408,10 +409,10 @@ function renderIndustry() {
       </div>
       <div class="card">
         <h2>Driver work</h2>
-        <p class="sub">The report's average is ${perDriver} tasks per driver per day (drop-off ${b.tasksPerDriverDay.mix.dropOff}, pick-up ${b.tasksPerDriverDay.mix.pickUp}, exchange ${b.tasksPerDriverDay.mix.exchange}). Ours is for the whole operation: drop-offs and exchanges from invoices, and one pick-up per drop-off (pick-ups aren't invoiced).</p>
+        <p class="sub">The report's average is ${perDriver} tasks per driver per day (drop-off ${b.tasksPerDriverDay.mix.dropOff}, pick-up ${b.tasksPerDriverDay.mix.pickUp}, exchange ${b.tasksPerDriverDay.mix.exchange}). Ours counts drop-offs and exchanges from invoices, plus one pick-up per drop-off (pick-ups aren't invoiced), over Monday–Friday. We run ${x.tasks.drivers} driver and ${x.tasks.drivers} truck.</p>
         <div class="grid tiles">
-          ${tile(x.tasks.perWeekday.toFixed(1), 'Tasks per weekday, all trucks', `${x.tasks.total} tasks over ${x.tasks.weekdays} weekdays`)}
-          ${tile(perDriver.toFixed(2), 'Industry, per driver per day', `With one truck running, we're ${x.tasks.perWeekday >= perDriver ? 'above' : 'below'} it`)}
+          ${tile(x.tasks.perDriver.toFixed(1), 'Our tasks per driver per weekday', `${x.tasks.total} tasks over ${x.tasks.weekdays} weekdays`)}
+          ${tile(perDriver.toFixed(2), 'Industry, per driver per day', `We're ${Math.abs(Math.round((x.tasks.perDriver / perDriver - 1) * 100))}% ${x.tasks.perDriver >= perDriver ? 'above' : 'below'} it`)}
         </div>
       </div>
     </div>

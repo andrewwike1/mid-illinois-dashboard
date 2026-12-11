@@ -228,6 +228,9 @@ function weekdaysBetween(a, b) {
   return n;
 }
 
+// Mid-Illinois runs one driver and one truck (confirmed by Andrew, 2026-12-11).
+const DRIVERS = 1;
+
 export function industryCompare(invoices) {
   const inv = invoices.filter(i => i.total > 0);
   if (!inv.length) return null;
@@ -302,7 +305,8 @@ export function industryCompare(invoices) {
     customerMix, mixBasis: tot.rentals,
     addons: { counts: addonCounts, overweightInvoices, overweightPerRental: rentals ? r2(overweightInvoices / rentals * 100) : null,
       overweightMedian: owSorted.length ? r2(quantile(owSorted, 0.5)) : null, overweightOnlyRevenue: r2(addonOnlyOverweight) },
-    tasks: { total: tasks, weekdays, perWeekday: weekdays ? r2(tasks / weekdays) : null,
+    tasks: { total: tasks, weekdays, perWeekday: weekdays ? r2(tasks / weekdays) : null, drivers: DRIVERS,
+      perDriver: weekdays ? r2(tasks / weekdays / DRIVERS) : null,
       dropOffs: rentals, exchanges, pickUpsEstimated: rentals },
     bench: { source: BM.SOURCE, customerMix: BM.CUSTOMER_MIX, sizeMix: BM.SIZE_MIX, rentalDays: BM.RENTAL_DAYS, addons: BM.ADDONS,
       tasksPerDriverDay: BM.TASKS_PER_DRIVER_DAY, onlineBooking: BM.ONLINE_BOOKING_PCT },
