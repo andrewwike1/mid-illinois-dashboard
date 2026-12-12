@@ -387,16 +387,51 @@ const allowanceFor = (R, size) => (size && size >= 20 ? R.allowance20 : R.allowa
 const custKey = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
+// Rates seen on past overweight invoices besides the base fee: $85 plus a card fee ($87.39),
+// and $95.68 on a run of invoices in Aug–Sep 2026. Used only to match invoices to tickets.
+const PAST_OW_RATES = [87.39, 95.68];
+
+// Match overweight invoices to landfill tickets by weight: an invoice for fee F over an
+// allowance A means a ticket of A + F ÷ rate tons, dumped in the 3 weeks before the invoice.
+function matchTickets(tickets, inv, R) {
+  const open = tickets.filter(t => !t.customer).sort((a, b) => a.date.localeCompare(b.date));
+  const used = new Set(), matches = new Map();
+  const ows = inv.filter(i => i.lines.some(l => l.category === 'Overweight') && i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up'))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const rates = [R.overweightPerTon, ...PAST_OW_RATES];
+  for (const i of ows) {
+    const fee = i.subtotal || i.total, from = addDays(i.date, -21), to = addDays(i.date, 1);
+    const size = i.lines.map(l => sizeOf(l.item)).find(Boolean);
+    const allows = size ? [allowanceFor(R, size)] : [R.allowance15, R.allowance20];
+    let best = null;
+    for (const rate of rates) for (const allow of allows) {
+      const want = allow + fee / rate;
+      for (const t of open) {
+        if (used.has(t.key) || t.date < from || t.date > to || Math.abs(t.tons - want) > 0.03) continue;
+        const score = Math.abs(t.tons - want) * 10 + (rate === R.overweightPerTon ? 0 : 0.05) + daysBetween(t.date, i.date) / 100;
+        if (!best || score < best.score) best = { t, score, allow, rate };
+      }
+    }
+    if (best) { used.add(best.t.key); matches.set(best.t.key, { customer: i.customer, invoice: i.number, allowance: best.allow, fee, rate: best.rate }); i._matched = true; }
+  }
+  return matches;
+}
+
 export function tonnageTracker(invoices, tickets, R, costs, trucks) {
-  const inv = invoices.filter(i => i.total > 0 || i.lines.some(l => l.category === 'Overweight'));
+  const inv = invoices.filter(i => i.total > 0 || i.lines.some(l => l.category === 'Overweight')).map(i => ({ ...i }));
   if (!inv.length) return null;
   const truckPerTask = trucks?.perTask ?? costs?.avg?.truckPerTask ?? null;
   const truckBasis = trucks?.perTask != null ? 'truck log' : costs?.avg?.truckPerTask != null ? 'QuickBooks vehicle accounts' : null;
+  const matches = matchTickets(tickets, inv, R);
+  const tix = tickets.map(t => matches.has(t.key) ? { ...t, customer: matches.get(t.key).customer, matched: matches.get(t.key) } : t);
+  const ticketMonths = [...new Set(tix.map(t => t.date.slice(0, 7)))].sort();
+  const lastTicket = tix.map(t => t.date).sort().at(-1) || null;
+
   const C = new Map();
   const get = name => {
     const k = custKey(name);
     if (!C.has(k)) C.set(k, { customer: name, peerless: PEERLESS.test(name), hauls: 0, dropOffs: 0, exchanges: 0, sizes: {}, revenue: 0,
-      owEvents: 0, owBilled: 0, owUnpriced: 0, estTons: 0, owDates: [], tickets: [] });
+      owEvents: 0, owBilled: 0, owUnpriced: 0, owEst: [], owDates: [], tickets: [] });
     return C.get(k);
   };
   for (const i of inv) {
@@ -410,65 +445,55 @@ export function tonnageTracker(invoices, tickets, R, costs, trucks) {
     }
   }
   for (const c of C.values()) c.mainSize = Number(Object.entries(c.sizes).sort((a, b) => b[1] - a[1])[0]?.[0]) || 15;
-  // Overweight events. The fee is known when the invoice holds nothing else that costs money.
   for (const i of inv) {
     if (!i.lines.some(l => l.category === 'Overweight')) continue;
-    const c = get(i.customer);
-    const sz = i.lines.map(l => sizeOf(l.item)).find(Boolean) || c.mainSize;
+    const c = get(i.customer), sz = i.lines.map(l => sizeOf(l.item)).find(Boolean) || c.mainSize;
     c.owEvents++; c.owDates.push(i.date);
     const feeKnown = i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up');
     const fee = feeKnown ? (i.subtotal || i.total) : 0;
     if (feeKnown) c.owBilled += fee; else c.owUnpriced++;
-    c.estTons += allowanceFor(R, sz) + fee / R.overweightPerTon;
+    if (!i._matched) c.owEst.push(allowanceFor(R, sz) + fee / R.overweightPerTon);  // matched ones have a real ticket
   }
-  // Hauls with no overweight charge weigh somewhere up to the allowance. How far up is worked
-  // out from the landfill bills: tons paid for in complete months (QuickBooks ÷ rate), less the
-  // tons the overweight hauls account for, spread over the rest. Without the bills: the allowance.
-  let calib = null, plainShare = 1;
-  if (costs?.avg) {
+
+  // Weight of a haul with no ticket and no overweight charge. With landfill tickets: the average
+  // ticket that no overweight invoice explains. Without: worked out from the landfill bills.
+  const unmatched = tix.filter(t => !t.customer);
+  let plainTons = null, plainBasis = null, calib = null;
+  if (unmatched.length >= 20) {
+    plainTons = unmatched.reduce((t, x) => t + x.tons, 0) / unmatched.length;
+    plainBasis = 'tickets';
+  } else if (costs?.avg) {
     const ms = new Set(costs.avg.months);
-    let plainAllow = 0, plainHauls = 0, owTons = 0, owHauls = 0;
+    let owTons = 0, owHauls = 0, hauls = 0;
     for (const i of inv) {
       if (!ms.has(i.date.slice(0, 7))) continue;
-      const ow = i.lines.some(l => l.category === 'Overweight');
-      const feeKnown = ow && i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up');
+      const ow = i.lines.some(l => l.category === 'Overweight'), feeKnown = ow && i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up');
       if (ow) { owHauls++; owTons += allowanceFor(R, i.lines.map(l => sizeOf(l.item)).find(Boolean) || 15) + (feeKnown ? (i.subtotal || i.total) / R.overweightPerTon : 0); }
-      for (const l of i.lines) if (l.category === 'Rental (drop-off)' || l.category === 'Exchange') { plainHauls++; plainAllow += allowanceFor(R, sizeOf(l.item) || 15); }
+      for (const l of i.lines) if (l.category === 'Rental (drop-off)' || l.category === 'Exchange') hauls++;
     }
-    // Overweight charges usually come on their own invoice, after the haul: take those hauls out.
-    const avgAllow = plainHauls ? plainAllow / plainHauls : R.allowance15;
-    plainHauls = Math.max(0, plainHauls - owHauls); plainAllow = plainHauls * avgAllow;
     const paid = costs.rows.filter(r => ms.has(r.month)).reduce((t, r) => t + r.disposal, 0);
-    const tonsPaid = paid / R.landfillPerTon;
-    const plainTons = Math.max(0, tonsPaid - owTons);
-    const raw = plainAllow ? plainTons / plainAllow : 1;
-    plainShare = Math.min(1, Math.max(0.3, raw));
-    calib = { months: costs.avg.months, landfillPaid: r2(paid), tonsPaid: r2(tonsPaid), owHauls, owTons: r2(owTons), plainHauls,
-      plainTonsPerHaul: plainHauls ? r2(plainTons / plainHauls) : null, allowancePerHaul: r2(avgAllow), share: r2(raw),
-      overAllowance: raw > 1, unexplainedTons: raw > 1 ? r2(plainTons - plainAllow) : 0,
-      unexplainedCost: raw > 1 ? r2((plainTons - plainAllow) * R.landfillPerTon) : 0 };
-  }
-  for (const c of C.values()) {
-    const plain = Math.max(0, c.hauls - c.owEvents);
-    const perHaulAllowance = Object.entries(c.sizes).reduce((t, [sz, n]) => t + allowanceFor(R, Number(sz)) * n, 0) / (c.hauls || 1) || allowanceFor(R, c.mainSize);
-    c.estTons += plain * perHaulAllowance * plainShare;
-  }
-  // Dump tickets: actual tons. Flag a ticket over the allowance with no overweight invoice
-  // from 3 days before to 30 days after the dump.
+    const plain = Math.max(0, hauls - owHauls);
+    plainTons = plain ? Math.max(0, paid / R.landfillPerTon - owTons) / plain : R.allowance15;
+    plainBasis = 'bills';
+    calib = { months: costs.avg.months, landfillPaid: r2(paid), tonsPaid: r2(paid / R.landfillPerTon), owHauls, owTons: r2(owTons), plainHauls: plain };
+  } else { plainTons = R.allowance15; plainBasis = 'allowance'; }
+
+  // Logged tickets per customer (typed in, or matched by weight).
   const flagged = [];
-  for (const t of tickets) {
-    const c = get(t.customer), sz = t.size || c.mainSize, allow = allowanceFor(R, sz);
+  for (const t of tix) {
+    if (!t.customer) continue;
+    const c = get(t.customer), allow = t.matched ? t.matched.allowance : allowanceFor(R, t.size || c.mainSize);
     const owed = Math.max(0, t.tons - allow) * R.overweightPerTon;
-    const billed = c.owDates.some(d => d >= addDays(t.date, -3) && d <= addDays(t.date, 30));
-    const row = { ...t, size: sz, allowance: allow, owed: r2(owed), billed, landfill: r2(t.tons * R.landfillPerTon) };
+    const billed = !!t.matched || c.owDates.some(d => d >= addDays(t.date, -3) && d <= addDays(t.date, 30));
+    const row = { ...t, allowance: allow, owed: r2(owed), billed, landfill: r2(t.tons * R.landfillPerTon) };
     c.tickets.push(row);
     if (owed > 0 && !billed) flagged.push({ ...row, customer: c.customer });
   }
   const customers = [...C.values()].filter(c => c.hauls || c.tickets.length).map(c => {
     const logged = c.tickets.length, loggedTons = c.tickets.reduce((t, x) => t + x.tons, 0);
-    const unlogged = Math.max(0, c.hauls - logged);
-    const estPart = c.hauls ? c.estTons * (unlogged / c.hauls) : 0;
-    const tons = loggedTons + estPart;
+    const owLeft = c.owEst.slice(0, Math.max(0, c.hauls - logged));
+    const plainLeft = Math.max(0, c.hauls - logged - owLeft.length);
+    const tons = loggedTons + owLeft.reduce((t, v) => t + v, 0) + plainLeft * plainTons;
     const landfill = tons * R.landfillPerTon;
     const tasks = c.dropOffs * 2 + c.exchanges;
     const truck = truckPerTask != null ? tasks * truckPerTask : 0;
@@ -476,19 +501,54 @@ export function tonnageTracker(invoices, tickets, R, costs, trucks) {
     const unbilled = c.tickets.filter(x => x.owed > 0 && !x.billed).reduce((t, x) => t + x.owed, 0);
     return { customer: c.customer, peerless: c.peerless, hauls: c.hauls, mainSize: c.mainSize, revenue: r2(c.revenue),
       tons: r2(tons), tonsPerHaul: c.hauls ? r2(tons / c.hauls) : null, loggedTickets: logged, loggedTons: r2(loggedTons),
-      tonsBasis: !logged ? 'estimated' : unlogged ? 'mixed' : 'tickets',
+      tonsBasis: !logged ? 'estimated' : logged >= c.hauls ? 'tickets' : 'mixed',
       landfill: r2(landfill), truck: r2(truck), margin: r2(margin), marginPerHaul: c.hauls ? r2(margin / c.hauls) : null,
       revenuePerHaul: c.hauls ? r2(c.revenue / c.hauls) : null,
       owEvents: c.owEvents, owBilled: r2(c.owBilled), owUnpriced: c.owUnpriced, unbilled: r2(unbilled) };
   }).sort((a, b) => (a.marginPerHaul ?? 1e9) - (b.marginPerHaul ?? 1e9));
 
+  // What the landfill tickets say, month by month: loads and tons against Docket hauls and
+  // overweight invoices. Heavy loads (over the 15-yard allowance) with no overweight invoice
+  // are lost fees, whoever the customer was.
+  let landfill = null;
+  if (tix.length) {
+    const lastInv = inv.map(i => i.date).sort().at(-1);
+    const settled = addDays(lastInv, -14);   // overweight is billed after the dump: give it two weeks
+    const months = ticketMonths.map(m => {
+      const mt = tix.filter(t => t.date.slice(0, 7) === m);
+      const heavy = mt.filter(t => t.tons > R.allowance15);
+      const owInv = inv.filter(i => i.date.slice(0, 7) === m && i.lines.some(l => l.category === 'Overweight')).length;
+      const hauls = inv.filter(i => i.date.slice(0, 7) === m).reduce((t, i) => t + i.lines.filter(l => l.category === 'Rental (drop-off)' || l.category === 'Exchange').length, 0);
+      const tons = mt.reduce((t, x) => t + x.tons, 0);
+      const paid = costs?.rows?.find(r => r.month === m && !r.lumped)?.disposal ?? null;
+      return { month: m, loads: mt.length, tons: r2(tons), avgTons: r2(tons / mt.length), maxTons: Math.max(...mt.map(t => t.tons)),
+        heavy: heavy.length, heavyMatched: heavy.filter(t => t.matched).length, owInvoices: owInv, hauls,
+        cost: r2(tons * R.landfillPerTon), paid, partial: m === lastTicket.slice(0, 7) || mt.some(t => t.date > settled) };
+    });
+    const full = months.filter(m => !m.partial);
+    const heavyUnbilled = tix.filter(t => !t.customer && t.tons > R.allowance15 && t.date <= settled);
+    const gapLoads = full.reduce((t, m) => t + Math.max(0, m.heavy - m.owInvoices), 0);
+    const avgExcess = heavyUnbilled.length ? heavyUnbilled.reduce((t, x) => t + (x.tons - R.allowance15), 0) / heavyUnbilled.length : 0;
+    // Cost per ton actually paid: QuickBooks landfill payments ÷ ticket tons, in months the tickets cover in full.
+    const paidMonths = months.filter(m => m.paid != null && m.paid > 0 && m.month < lastTicket.slice(0, 7));
+    const paidTot = paidMonths.reduce((t, m) => t + m.paid, 0), paidTons = paidMonths.reduce((t, m) => t + m.tons, 0);
+    landfill = { months, from: tix.map(t => t.date).sort()[0], to: lastTicket, loads: tix.length, tons: r2(tix.reduce((t, x) => t + x.tons, 0)),
+      matched: matches.size, owInvoicesPriced: inv.filter(i => i.lines.some(l => l.category === 'Overweight') && i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up') && i.date >= (tix.map(t => t.date).sort()[0])).length,
+      heavyLoads: full.reduce((t, m) => t + m.heavy, 0), owInvoices: full.reduce((t, m) => t + m.owInvoices, 0), fullMonths: full.map(m => m.month),
+      gapLoads, avgExcess: r2(avgExcess), gapValue: r2(gapLoads * avgExcess * R.overweightPerTon),
+      over20: heavyUnbilled.filter(t => t.tons > R.allowance20 && full.some(m => m.month === t.date.slice(0, 7))).length,
+      biggest: heavyUnbilled.sort((a, b) => b.tons - a.tons).slice(0, 15).map(t => ({ date: t.date, ticket: t.ticket, tons: t.tons, vehicle: t.vehicle, excess: r2(t.tons - R.allowance15), fee: r2((t.tons - R.allowance15) * R.overweightPerTon) })),
+      effectivePerTon: paidTons ? r2(paidTot / paidTons) : null, effectiveMonths: paidMonths.map(m => m.month), effectivePaid: r2(paidTot), effectiveTons: r2(paidTons),
+      plainTons: r2(plainTons) };
+  }
   const all = customers.reduce((t, c) => ({ revenue: t.revenue + c.revenue, landfill: t.landfill + c.landfill, truck: t.truck + c.truck, tons: t.tons + c.tons, hauls: t.hauls + c.hauls }), { revenue: 0, landfill: 0, truck: 0, tons: 0, hauls: 0 });
   return { rates: R, includedCost: { 15: r2(R.allowance15 * R.landfillPerTon), 20: r2(R.allowance20 * R.landfillPerTon) },
     overweightMarginPerTon: r2(R.overweightPerTon - R.landfillPerTon), truckPerTask: truckPerTask != null ? r2(truckPerTask) : null, truckBasis,
-    customers, flagged: flagged.sort((a, b) => b.owed - a.owed), calib,
+    plainTons: r2(plainTons), plainBasis, calib, landfill,
+    customers, flagged: flagged.sort((a, b) => b.owed - a.owed),
     totals: { ...Object.fromEntries(Object.entries(all).map(([k, v]) => [k, r2(v)])), losing: customers.filter(c => c.margin < 0).length,
-      tickets: tickets.length, unbilled: r2(flagged.reduce((t, x) => t + x.owed, 0)) },
-    recentTickets: [...tickets].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25) };
+      tickets: tix.filter(t => t.customer).length, allTickets: tix.length, unbilled: r2(flagged.reduce((t, x) => t + x.owed, 0)) },
+    recentTickets: [...tix].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25).map(t => ({ ...t, matched: !!t.matched })) };
 }
 
 // ── Cost per truck ───────────────────────────────────────────────────

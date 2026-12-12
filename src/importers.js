@@ -391,12 +391,13 @@ export function truckType(v) {
   return 'Other';
 }
 export function cleanTonnage(r) {
-  const date = toISODate(r.date), tons = toNumber(r.tons), customer = norm(r.customer);
-  if (!date || !(tons > 0) || tons > 40 || !customer) return null;
+  const date = toISODate(r.date), tons = toNumber(r.tons), customer = norm(r.customer), ticketNo = norm(r.ticket);
+  // A landfill ticket can come without a customer: the dashboard matches it to one when it can.
+  if (!date || !(tons > 0) || tons > 40 || (!customer && !ticketNo)) return null;
   const size = parseInt(String(r.size ?? '').match(/\d+/)?.[0], 10) || null;
   const ticket = norm(r.ticket).slice(0, 40), invoice = norm(r.invoice).slice(0, 40);
   return { key: ticket ? `t|${ticket}` : `${date}|${low(customer)}|${tons}`, date, customer: customer.slice(0, 120), size, tons: Math.round(tons * 100) / 100,
-    ticket, invoice, note: norm(r.note).slice(0, 200) };
+    ticket, invoice, vehicle: norm(r.vehicle).slice(0, 40), note: norm(r.note).slice(0, 200) };
 }
 export function cleanTruck(r) {
   const date = toISODate(r.date), amount = toNumber(r.amount) || 0, odometer = toNumber(r.odometer) || null, gallons = toNumber(r.gallons) || null;
@@ -407,12 +408,16 @@ export function cleanTruck(r) {
     gallons, odometer, vendor: norm(r.vendor).slice(0, 80), note: norm(r.note).slice(0, 200) };
 }
 function parseTonnageLog(rows) {
-  const h = findHeader(rows, ['date', 'customer', 'tons']);
+  // Our own log (Date, Customer, Tons, ...) or a landfill ticket history (Date, Ticket #, Tons, ...).
+  const h = findHeader(rows, ['date', 'tons']);
   if (h < 0) return null;
   const { col, data } = records(rows, h);
-  const c = { date: col('date'), customer: col('customer'), tons: col('tons'), size: col('size'), ticket: col('ticket'), invoice: col('invoice'), note: col('note') };
+  const pick = (...names) => names.map(col).find(i => i >= 0) ?? -1;
+  const c = { date: col('date'), customer: col('customer'), tons: col('tons'), size: col('size'), ticket: pick('ticket', 'ticket #', 'ticket no', 'ticket number'),
+    invoice: col('invoice'), vehicle: col('vehicle'), note: col('note') };
+  if (c.customer < 0 && c.ticket < 0) return null;
   const tonnage = data.map(r => cleanTonnage(Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i >= 0 ? r[i] : null])))).filter(Boolean);
-  return tonnage.length ? { kind: 'tonnage-log', label: 'Tonnage log (dump tickets)', tonnage } : null;
+  return tonnage.length ? { kind: 'tonnage-log', label: c.customer >= 0 ? 'Tonnage log (dump tickets)' : 'Landfill tickets', tonnage } : null;
 }
 function parseTruckLog(rows) {
   const h = findHeader(rows, ['date', 'type', 'amount']);

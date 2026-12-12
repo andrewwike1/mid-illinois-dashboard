@@ -426,7 +426,8 @@ function sortTon(k) { tonSort = tonSort.k === k ? { k, dir: -tonSort.dir } : { k
 function renderTonnage() {
   const el = document.getElementById('p-tonnage'), t = D.tonnage;
   if (!t) { el.innerHTML = `<div class="card"><h2>Tonnage per customer</h2><div class="note">Needs Docket invoices. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`; return; }
-  const R = t.rates, k = t.calib;
+  const R = t.rates, L = t.landfill;
+  const num = (v, d = 0) => v == null ? '—' : Number(v).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
   const basisTag = c => c.tonsBasis === 'tickets' ? '<span class="tag">tickets</span>' : c.tonsBasis === 'mixed' ? '<span class="tag">part tickets</span>' : '<span class="tag" style="opacity:.6">est.</span>';
   const q = tonFilter.toLowerCase();
   const rows = t.customers.filter(c => !q || c.customer.toLowerCase().includes(q))
@@ -440,18 +441,38 @@ function renderTonnage() {
       ${tile(usd(t.includedCost[15]), 'Free tonnage in a 15-yard', `${R.allowance15} tons included before any overweight fee`)}
       ${tile(usd(t.includedCost[20]), 'Free tonnage in a 20-yard', `${R.allowance20} tons included`)}
       ${tile(losing.length, 'Customers losing money', `${thin.length} more under $100 a haul after landfill and truck`)}
-      ${tile(t.totals.tickets ? usd(t.totals.unbilled) : '—', 'Overweight not billed', t.totals.tickets ? `On ${t.totals.tickets} logged dump tickets` : 'Log dump tickets to see this')}
+      ${L ? tile('≈ ' + usd(L.gapValue + t.totals.unbilled), 'Overweight fees missed', `${L.gapLoads} heavy loads with no overweight invoice, ${L.fullMonths.length} months`) : tile(t.totals.tickets ? usd(t.totals.unbilled) : '—', 'Overweight not billed', t.totals.tickets ? `On ${t.totals.tickets} logged dump tickets` : 'Upload landfill tickets to see this')}
     </div>
 
+    ${L ? `<div class="card">
+      <h2>Landfill tickets</h2>
+      <p class="sub">${L.loads} Waste Management tickets, ${esc(L.from)} to ${esc(L.to)}: ${num(L.tons, 1)} tons. ${L.matched} of the ${L.owInvoicesPriced} overweight invoices in that time match a ticket to the hundredth of a ton, so those customers' tons are real. The other tickets don't say whose dumpster it was.</p>
+      <div class="grid tiles">
+        ${tile(num(L.tons / L.loads, 2), 'Tons per load', `Loads without an overweight charge: ${t.plainTons} tons`)}
+        ${tile(L.effectivePerTon ? usdc(L.effectivePerTon) : '—', 'Landfill cost per ton actually paid', L.effectivePerTon ? `${usd(L.effectivePaid)} paid ÷ ${num(L.effectiveTons, 0)} tons, ${L.effectiveMonths.map(m => monthName(m)).join(' & ')}` : 'Needs QuickBooks landfill payments for a month the tickets cover')}
+        ${tile(`${L.heavyLoads - L.gapLoads} of ${L.heavyLoads}`, 'Heavy loads billed overweight', `Loads over ${R.allowance15} tons, ${L.fullMonths.map(m => monthName(m)).join(', ')}`)}
+        ${tile(L.matched, 'Tickets tied to a customer', `Matched to an overweight invoice by weight`)}
+      </div>
+      ${L.effectivePerTon && L.effectivePerTon > R.landfillPerTon * 1.02 ? `<div class="note warn">⚠ We're paying about ${usdc(L.effectivePerTon)} a ton, not ${usdc(R.landfillPerTon)}. Part of it is the Republic Services bill (${usd(389.05)} a month, also in Waste Disposal) and Waste Management paying a couple of weeks behind the dumps, but it's worth checking the WM statement for fuel, environmental or other per-load fees. At this cost the ${usdc(R.overweightPerTon)} overweight fee only just covers the landfill.</div>` : ''}
+      <div style="overflow-x:auto"><table>
+        <tr><th>Month</th><th class="num">Loads</th><th class="num">Docket hauls</th><th class="num">Tons</th><th class="num">Per load</th><th class="num">Heaviest</th><th class="num">Loads over ${R.allowance15} t</th><th class="num">Overweight invoices</th><th class="num">Landfill at ${usdc(R.landfillPerTon)}</th><th class="num">Paid (QuickBooks)</th></tr>
+        ${L.months.map(m => `<tr><td>${monthName(m.month, true)}${m.partial ? ' <span class="tag">still billing</span>' : ''}</td><td class="num">${m.loads}</td><td class="num">${m.hauls}</td><td class="num">${num(m.tons, 1)}</td><td class="num">${m.avgTons}</td><td class="num">${m.maxTons}</td><td class="num">${m.heavy}</td><td class="num ${!m.partial && m.owInvoices < m.heavy ? 'bad' : ''}">${m.owInvoices}</td><td class="num">${usd(m.cost)}</td><td class="num">${m.paid == null ? '<span class="sub">one entry</span>' : m.paid ? usd(m.paid) : '—'}</td></tr>`).join('')}
+      </table></div>
+      <p class="sub" style="margin-top:8px">Overweight is billed after the dump, so the last two weeks are left out of the missed-fee count. That's about ${L.avgExcess} tons over on each missed load. Some heavy loads may be 20-yards (free up to ${R.allowance20} tons) or Peerless jobs, but ${L.over20} of the heavy loads no invoice matched were over ${R.allowance20} tons, so a fee was owed either way.</p>
+      <details class="tbl"><summary>Heaviest loads with no overweight invoice</summary><table>
+        <tr><th>Date</th><th>Ticket</th><th>Vehicle</th><th class="num">Tons</th><th class="num">Over ${R.allowance15} t</th><th class="num">Fee at ${usdc(R.overweightPerTon)}</th></tr>
+        ${L.biggest.map(x => `<tr><td>${esc(x.date)}</td><td>${esc(x.ticket)}</td><td>${esc(x.vehicle)}</td><td class="num">${x.tons}</td><td class="num">${x.excess}</td><td class="num">${usd(x.fee)}</td></tr>`).join('')}</table>
+        <p class="sub">Look these up in Docket by date to find the customer, and bill or note them.</p></details>
+    </div>` : ''}
+
     <div class="card">
-      <h2>Where the tons come from</h2>
-      <p class="sub">Docket and QuickBooks don't record weight. Until dump tickets are logged below, each customer's tons are estimated:</p>
-      <ul class="sub" style="margin-top:-6px">
-        <li>An overweight fee means the haul weighed the allowance plus fee ÷ ${usdc(R.overweightPerTon)}.</li>
-        <li>A haul without one weighed less than the allowance. ${k ? `How much less comes from the landfill bills: in ${k.months.map(m => monthName(m, true)).join(' and ')} QuickBooks shows ${usd(k.landfillPaid)} paid, or <b>${k.tonsPaid.toFixed(0)} tons</b> at ${usdc(R.landfillPerTon)}. The ${k.owHauls} overweight hauls account for about ${k.owTons.toFixed(0)}, so the other ${k.plainHauls} hauls averaged <b>${k.plainTonsPerHaul} tons</b> against a ${k.allowancePerHaul}-ton allowance.` : 'Without landfill bills in QuickBooks, they are counted at the full allowance.'}</li>
+      <h2>How each customer's tons are worked out</h2>
+      <ul class="sub">
+        <li><b>Tickets</b>: a ticket matched to their overweight invoice by weight, or one logged against them below.</li>
+        <li><b>Overweight invoice with no ticket</b>: the allowance plus fee ÷ ${usdc(R.overweightPerTon)}.</li>
+        <li><b>Every other haul</b>: ${t.plainBasis === 'tickets' ? `${t.plainTons} tons, the average landfill ticket no overweight invoice explains.` : t.plainBasis === 'bills' ? `${t.plainTons} tons, worked out from the landfill bills in QuickBooks.` : `the full allowance.`}</li>
       </ul>
-      ${k?.overAllowance ? `<div class="note warn">⚠ The landfill billed about ${k.unexplainedTons.toFixed(0)} more tons (${usd(k.unexplainedCost)}) than the allowance covers on hauls that weren't charged overweight. Some heavy hauls are going out without an overweight fee.</div>` : ''}
-      <p class="sub">Each customer's margin = what they paid us − landfill (tons × ${usdc(R.landfillPerTon)}) − truck cost (${t.truckPerTask != null ? `${usdc(t.truckPerTask)} per driver task, from the ${esc(t.truckBasis)}` : 'not known yet'}). Driver pay isn't included unless it's logged on the Trucks page.</p>
+      <p class="sub">Margin = what they paid us − landfill (tons × ${usdc(R.landfillPerTon)}) − truck cost (${t.truckPerTask != null ? `${usdc(t.truckPerTask)} per driver task, from the ${esc(t.truckBasis)}` : 'not known yet'}). Driver pay and overhead aren't included unless driver pay is logged on the Trucks page.</p>
     </div>
 
     ${t.flagged.length ? `<div class="card"><h2>⚠ Over the allowance, no overweight invoice</h2>
@@ -472,7 +493,7 @@ function renderTonnage() {
         <div><button class="btn primary" type="submit">Save ticket</button> <span class="msg sub"></span></div>
       </form>
       <datalist id="custlist">${t.customers.map(c => `<option value="${esc(c.customer)}">`).join('')}</datalist>
-      <p class="sub" style="margin-top:10px">A stack of tickets at once: fill in the <a href="/api/template/tonnage" style="color:var(--text2)">tonnage spreadsheet</a> (Date, Customer, Size, Tons, Ticket, Invoice, Note) and upload it on the <a href="#data" style="color:var(--text2)">Data</a> page. Use the customer name as it is in Docket so it matches.</p>
+      <p class="sub" style="margin-top:10px">A WM ticket history (Date, Ticket #, Tons) uploads as is on the Data page; tickets already loaded are updated, not doubled. To tie tickets to customers, fill in the <a href="/api/template/tonnage" style="color:var(--text2)">tonnage spreadsheet</a> (Date, Customer, Size, Tons, Ticket, Invoice, Note) and upload it on the <a href="#data" style="color:var(--text2)">Data</a> page. Use the customer name as it is in Docket so it matches.</p>
     </div>
 
     <div class="card">
@@ -491,7 +512,7 @@ function renderTonnage() {
     <div class="grid two">
       <div class="card"><h2>Recent tickets</h2>
         ${t.recentTickets.length ? `<table><tr><th>Date</th><th>Customer</th><th class="num">Tons</th><th>Ticket</th><th></th></tr>
-          ${t.recentTickets.map(x => `<tr><td>${esc(x.date)}</td><td>${esc(x.customer)}</td><td class="num">${x.tons}</td><td>${esc(x.ticket)}</td><td><button class="x" title="Delete" onclick="delLog('tonnage', ${esc(JSON.stringify(x.key))})">✕</button></td></tr>`).join('')}</table>` : '<div class="empty">No tickets logged yet.</div>'}
+          ${t.recentTickets.map(x => `<tr><td>${esc(x.date)}</td><td>${x.customer ? esc(x.customer) + (x.matched ? ' <span class="tag">by weight</span>' : '') : '<span class="sub">not known</span>'}</td><td class="num">${x.tons}</td><td>${esc(x.ticket)}</td><td><button class="x" title="Delete" onclick="delLog('tonnage', ${esc(JSON.stringify(x.key))})">✕</button></td></tr>`).join('')}</table>` : '<div class="empty">No tickets logged yet.</div>'}
       </div>
       <div class="card"><h2>Rates</h2>
         <form class="entry" onsubmit="saveRates(event)">
