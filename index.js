@@ -8,8 +8,9 @@ import multer from 'multer';
 import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parseUpload } from './src/importers.js';
-import { loadStore, getDb, applyImport, setQboLive } from './src/store.js';
+import * as XLSX from 'xlsx';
+import { parseUpload, cleanTonnage, cleanTruck, TRUCK_TYPES } from './src/importers.js';
+import { loadStore, getDb, applyImport, setQboLive, addEntry, removeEntry, setSettings } from './src/store.js';
 import { computeDashboard } from './src/metrics.js';
 import { qboConfigured, qboStatus, loadToken, authorizeUrl, handleCallback, fetchLiveReports, disconnect } from './src/qbo.js';
 
@@ -69,6 +70,39 @@ app.get('/health', (req, res) => res.json({ ok: true }));
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.get('/api/dashboard', (req, res) => {
   res.json({ ...computeDashboard(getDb()), qbo: { ...qboStatus(), lastError: qboLastError } });
+});
+
+// ── Our own logs: tonnage (dump tickets) and truck costs ─────────────
+const LOGS = { tonnage: { bucket: 'tonnage', clean: cleanTonnage }, truck: { bucket: 'truckLog', clean: cleanTruck } };
+app.post('/api/log/:kind', async (req, res) => {
+  const L = LOGS[req.params.kind]; if (!L) return res.status(404).json({ error: 'Unknown log.' });
+  const rec = L.clean(req.body || {});
+  if (!rec) return res.status(400).json({ error: req.params.kind === 'tonnage' ? 'Needs a date, a customer and tons.' : 'Needs a date and an amount or odometer reading.' });
+  res.json({ ok: true, entry: await addEntry(L.bucket, rec) });
+});
+app.delete('/api/log/:kind/:key', async (req, res) => {
+  const L = LOGS[req.params.kind]; if (!L) return res.status(404).json({ error: 'Unknown log.' });
+  res.json({ ok: await removeEntry(L.bucket, req.params.key) });
+});
+app.post('/api/settings', async (req, res) => {
+  const b = req.body || {}, num = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? n : undefined; };
+  const patch = { landfillPerTon: num(b.landfillPerTon, 1, 1000), overweightPerTon: num(b.overweightPerTon, 1, 1000),
+    allowance15: num(b.allowance15, 0, 20), allowance20: num(b.allowance20, 0, 20) };
+  for (const k of Object.keys(patch)) if (patch[k] === undefined) delete patch[k];
+  res.json({ ok: true, settings: await setSettings(patch) });
+});
+// Blank spreadsheets for entering a batch of tickets or truck costs, then uploading on the Data page.
+app.get('/api/template/:kind', (req, res) => {
+  const t = {
+    tonnage: { name: 'Tonnage log', rows: [['Date', 'Customer', 'Size', 'Tons', 'Ticket', 'Invoice', 'Note']] },
+    truck: { name: 'Truck log', rows: [['Date', 'Truck', 'Type', 'Amount', 'Gallons', 'Odometer', 'Vendor', 'Note'],
+      [], ['Types:', TRUCK_TYPES.join(', ')]] },
+  }[req.params.kind];
+  if (!t) return res.status(404).end();
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(t.rows), t.name);
+  res.setHeader('Content-Disposition', `attachment; filename="${t.name}.xlsx"`);
+  res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
 });
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 20 } });

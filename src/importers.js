@@ -90,6 +90,7 @@ export function serviceCategory(item) {
   if (/convenience/.test(s)) return 'Convenience fee';
   if (/mattress|tire|appliance|extra item|surcharge/.test(s)) return 'Item fees';
   if (/extra day|additional day|per day|extension/.test(s)) return 'Extra days';
+  if (/pick\s*-?\s*up|removal/.test(s)) return 'Pick-up';   // a $0 record line; the dump itself
   if (/drop|dumpster|yard|day dump|rolloff|roll off|dupster/.test(s)) return 'Rental (drop-off)';
   return 'Other';
 }
@@ -373,13 +374,63 @@ function parseQboAging(rows, sheetText) {
 
 // ── Detection ────────────────────────────────────────────────────────
 
+// ── Our own logs (bulk entry from a spreadsheet) ─────────────────────
+// Tonnage: one row per dump ticket. Truck: one row per fuel fill, repair or bill.
+export const TRUCK_TYPES = ['Fuel', 'Maintenance', 'Repair', 'Tires', 'Insurance', 'Registration & taxes', 'Loan payment', 'Driver pay', 'Dumpster repair', 'Other'];
+export function truckType(v) {
+  const s = low(v);
+  if (/fuel|diesel|gas/.test(s)) return 'Fuel';
+  if (/tire/.test(s)) return 'Tires';
+  if (/insur/.test(s)) return 'Insurance';
+  if (/regist|plate|tax|rut|permit|dot/.test(s)) return 'Registration & taxes';
+  if (/loan|note|lease|payment/.test(s)) return 'Loan payment';
+  if (/driver|wage|pay|labor/.test(s)) return 'Driver pay';
+  if (/dumpster|container|can\b/.test(s)) return 'Dumpster repair';
+  if (/repair|fix|breakdown|tow/.test(s)) return 'Repair';
+  if (/maint|oil|service|grease|filter|inspect/.test(s)) return 'Maintenance';
+  return 'Other';
+}
+export function cleanTonnage(r) {
+  const date = toISODate(r.date), tons = toNumber(r.tons), customer = norm(r.customer);
+  if (!date || !(tons > 0) || tons > 40 || !customer) return null;
+  const size = parseInt(String(r.size ?? '').match(/\d+/)?.[0], 10) || null;
+  const ticket = norm(r.ticket).slice(0, 40), invoice = norm(r.invoice).slice(0, 40);
+  return { key: ticket ? `t|${ticket}` : `${date}|${low(customer)}|${tons}`, date, customer: customer.slice(0, 120), size, tons: Math.round(tons * 100) / 100,
+    ticket, invoice, note: norm(r.note).slice(0, 200) };
+}
+export function cleanTruck(r) {
+  const date = toISODate(r.date), amount = toNumber(r.amount) || 0, odometer = toNumber(r.odometer) || null, gallons = toNumber(r.gallons) || null;
+  if (!date || (!amount && !odometer)) return null;
+  const truck = norm(r.truck).slice(0, 40) || 'Truck 1';
+  const type = TRUCK_TYPES.includes(r.type) ? r.type : truckType(r.type);
+  return { key: `${date}|${low(truck)}|${type}|${amount}|${odometer ?? ''}|${gallons ?? ''}`, date, truck, type, amount: Math.round(amount * 100) / 100,
+    gallons, odometer, vendor: norm(r.vendor).slice(0, 80), note: norm(r.note).slice(0, 200) };
+}
+function parseTonnageLog(rows) {
+  const h = findHeader(rows, ['date', 'customer', 'tons']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const c = { date: col('date'), customer: col('customer'), tons: col('tons'), size: col('size'), ticket: col('ticket'), invoice: col('invoice'), note: col('note') };
+  const tonnage = data.map(r => cleanTonnage(Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i >= 0 ? r[i] : null])))).filter(Boolean);
+  return tonnage.length ? { kind: 'tonnage-log', label: 'Tonnage log (dump tickets)', tonnage } : null;
+}
+function parseTruckLog(rows) {
+  const h = findHeader(rows, ['date', 'type', 'amount']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  if (col('odometer') < 0 && col('truck') < 0 && col('gallons') < 0) return null;
+  const c = { date: col('date'), truck: col('truck'), type: col('type'), amount: col('amount'), gallons: col('gallons'), odometer: col('odometer'), vendor: col('vendor'), note: col('note') };
+  const truckLog = data.map(r => cleanTruck(Object.fromEntries(Object.entries(c).map(([k, i]) => [k, i >= 0 ? r[i] : null])))).filter(Boolean);
+  return truckLog.length ? { kind: 'truck-log', label: 'Truck log', truckLog } : null;
+}
+
 export function parseUpload(buffer, filename) {
   const sheets = readWorkbook(buffer, filename);
   const recon = parseReconciliation(sheets);
   if (recon) return recon;
   for (const { rows } of sheets) {
     const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
-    const found = parseQboPnl(rows, top) || parseQboBalance(rows, top) || parseQboCashFlow(rows, top) || parseQboAging(rows, top)
+    const found = parseTonnageLog(rows) || parseTruckLog(rows) || parseQboPnl(rows, top) || parseQboBalance(rows, top) || parseQboCashFlow(rows, top) || parseQboAging(rows, top)
       || parseDocketSales(rows) || parseDocketPayments(rows) || parseDocketExpenses(rows);
     if (found) return found;
   }

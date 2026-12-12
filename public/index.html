@@ -58,6 +58,11 @@
   .ok { color:var(--good); } .bad { color:var(--bad); }
   ol.steps { margin:6px 0 0 18px; padding:0; line-height:1.7; font-size:13px; color:var(--text2); }
   code { background:var(--surface2); padding:1px 5px; border-radius:4px; font-size:12px; }
+  form.entry { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; align-items:end; }
+  form.entry label { font-size:11.5px; color:var(--text2); display:flex; flex-direction:column; gap:4px; }
+  form.entry input, form.entry select { background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:7px 9px; font-size:13px; font-family:inherit; }
+  .x { background:none; border:none; color:var(--muted); cursor:pointer; font-size:14px; padding:0 4px; } .x:hover { color:var(--bad); }
+  th.sort { cursor:pointer; user-select:none; } th.sort:hover { color:var(--text); }
   .empty { color:var(--muted); font-size:13px; padding:8px 0; }
 </style>
 </head>
@@ -71,6 +76,8 @@
     <a href="#forecast">Forecast</a>
     <a href="#customers">Customers &amp; Services</a>
     <a href="#costs">Operating costs</a>
+    <a href="#tonnage">Tonnage</a>
+    <a href="#trucks">Trucks</a>
     <a href="#industry">vs Industry</a>
     <a href="#data">Data</a>
   </nav>
@@ -80,6 +87,8 @@
   <section class="page" id="p-overview"></section>
   <section class="page" id="p-books"></section>
   <section class="page" id="p-costs"></section>
+  <section class="page" id="p-tonnage"></section>
+  <section class="page" id="p-trucks"></section>
   <section class="page" id="p-industry"></section>
   <section class="page" id="p-ar"></section>
   <section class="page" id="p-forecast"></section>
@@ -381,6 +390,185 @@ function renderCosts() {
     </div>`;
 }
 
+// ── Entry helpers for the logs ──
+async function postJSON(url, body, method = 'POST') {
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Save failed');
+  return j;
+}
+async function submitLog(ev, kind) {
+  ev.preventDefault();
+  const f = ev.target, btn = f.querySelector('button'), msg = f.querySelector('.msg');
+  btn.disabled = true;
+  try {
+    await postJSON('/api/log/' + kind, Object.fromEntries(new FormData(f)));
+    const keep = kind === 'truck' ? { truck: f.truck.value, date: f.date.value } : { date: f.date.value };
+    await load();
+    const nf = document.querySelector(`form[data-kind="${kind}"]`);
+    if (nf) { for (const [k, v] of Object.entries(keep)) nf[k].value = v; nf.querySelector('.msg').textContent = '✓ Saved'; }
+  } catch (e) { msg.textContent = '⚠ ' + e.message; btn.disabled = false; }
+}
+async function delLog(kind, key) {
+  if (!confirm('Delete this entry?')) return;
+  await postJSON(`/api/log/${kind}/${encodeURIComponent(key)}`, null, 'DELETE');
+  await load();
+}
+async function saveRates(ev) {
+  ev.preventDefault();
+  await postJSON('/api/settings', Object.fromEntries(new FormData(ev.target)));
+  await load();
+}
+const todayISO = () => D.today;
+let tonSort = { k: 'marginPerHaul', dir: 1 }, tonFilter = '';
+function sortTon(k) { tonSort = tonSort.k === k ? { k, dir: -tonSort.dir } : { k, dir: k === 'customer' ? 1 : 1 }; renderTonnage(); }
+
+function renderTonnage() {
+  const el = document.getElementById('p-tonnage'), t = D.tonnage;
+  if (!t) { el.innerHTML = `<div class="card"><h2>Tonnage per customer</h2><div class="note">Needs Docket invoices. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`; return; }
+  const R = t.rates, k = t.calib;
+  const basisTag = c => c.tonsBasis === 'tickets' ? '<span class="tag">tickets</span>' : c.tonsBasis === 'mixed' ? '<span class="tag">part tickets</span>' : '<span class="tag" style="opacity:.6">est.</span>';
+  const q = tonFilter.toLowerCase();
+  const rows = t.customers.filter(c => !q || c.customer.toLowerCase().includes(q))
+    .sort((a, b) => { const A = a[tonSort.k], B = b[tonSort.k]; return (typeof A === 'string' ? A.localeCompare(B) : (A ?? 1e9) - (B ?? 1e9)) * tonSort.dir; });
+  const th = (key, label, num = true) => `<th class="sort${num ? ' num' : ''}" onclick="sortTon('${key}')">${label}${tonSort.k === key ? (tonSort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
+  const losing = t.customers.filter(c => c.margin < 0);
+  const thin = t.customers.filter(c => c.marginPerHaul != null && c.marginPerHaul >= 0 && c.marginPerHaul < 100);
+  el.innerHTML = `
+    <div class="grid tiles">
+      ${tile(usdc(R.landfillPerTon), 'Landfill cost per ton', `We bill ${usdc(R.overweightPerTon)}/ton over the allowance: ${usdc(t.overweightMarginPerTon)} a ton kept`)}
+      ${tile(usd(t.includedCost[15]), 'Free tonnage in a 15-yard', `${R.allowance15} tons included before any overweight fee`)}
+      ${tile(usd(t.includedCost[20]), 'Free tonnage in a 20-yard', `${R.allowance20} tons included`)}
+      ${tile(losing.length, 'Customers losing money', `${thin.length} more under $100 a haul after landfill and truck`)}
+      ${tile(t.totals.tickets ? usd(t.totals.unbilled) : '—', 'Overweight not billed', t.totals.tickets ? `On ${t.totals.tickets} logged dump tickets` : 'Log dump tickets to see this')}
+    </div>
+
+    <div class="card">
+      <h2>Where the tons come from</h2>
+      <p class="sub">Docket and QuickBooks don't record weight. Until dump tickets are logged below, each customer's tons are estimated:</p>
+      <ul class="sub" style="margin-top:-6px">
+        <li>An overweight fee means the haul weighed the allowance plus fee ÷ ${usdc(R.overweightPerTon)}.</li>
+        <li>A haul without one weighed less than the allowance. ${k ? `How much less comes from the landfill bills: in ${k.months.map(m => monthName(m, true)).join(' and ')} QuickBooks shows ${usd(k.landfillPaid)} paid, or <b>${k.tonsPaid.toFixed(0)} tons</b> at ${usdc(R.landfillPerTon)}. The ${k.owHauls} overweight hauls account for about ${k.owTons.toFixed(0)}, so the other ${k.plainHauls} hauls averaged <b>${k.plainTonsPerHaul} tons</b> against a ${k.allowancePerHaul}-ton allowance.` : 'Without landfill bills in QuickBooks, they are counted at the full allowance.'}</li>
+      </ul>
+      ${k?.overAllowance ? `<div class="note warn">⚠ The landfill billed about ${k.unexplainedTons.toFixed(0)} more tons (${usd(k.unexplainedCost)}) than the allowance covers on hauls that weren't charged overweight. Some heavy hauls are going out without an overweight fee.</div>` : ''}
+      <p class="sub">Each customer's margin = what they paid us − landfill (tons × ${usdc(R.landfillPerTon)}) − truck cost (${t.truckPerTask != null ? `${usdc(t.truckPerTask)} per driver task, from the ${esc(t.truckBasis)}` : 'not known yet'}). Driver pay isn't included unless it's logged on the Trucks page.</p>
+    </div>
+
+    ${t.flagged.length ? `<div class="card"><h2>⚠ Over the allowance, no overweight invoice</h2>
+      <p class="sub">Logged tickets over the free tonnage with no overweight invoice for that customer from 3 days before to 30 days after the dump.</p>
+      <table><tr><th>Date</th><th>Customer</th><th class="num">Size</th><th class="num">Tons</th><th class="num">Allowance</th><th class="num">Should have billed</th><th>Ticket</th></tr>
+      ${t.flagged.map(f => `<tr><td>${esc(f.date)}</td><td>${esc(f.customer)}</td><td class="num">${f.size}-yd</td><td class="num">${f.tons}</td><td class="num">${f.allowance}</td><td class="num bad">${usdc(f.owed)}</td><td>${esc(f.ticket || '')}</td></tr>`).join('')}</table></div>` : ''}
+
+    <div class="card">
+      <h2>Log a dump ticket</h2>
+      <form class="entry" data-kind="tonnage" onsubmit="submitLog(event,'tonnage')">
+        <label>Dump date<input type="date" name="date" required value="${todayISO()}"></label>
+        <label>Customer<input name="customer" list="custlist" required placeholder="As in Docket"></label>
+        <label>Size<select name="size"><option value="15">15-yard</option><option value="20">20-yard</option><option value="10">10-yard</option><option value="30">30-yard</option></select></label>
+        <label>Tons<input type="number" name="tons" step="0.01" min="0.01" required></label>
+        <label>Ticket #<input name="ticket"></label>
+        <label>Docket invoice #<input name="invoice"></label>
+        <label>Note<input name="note"></label>
+        <div><button class="btn primary" type="submit">Save ticket</button> <span class="msg sub"></span></div>
+      </form>
+      <datalist id="custlist">${t.customers.map(c => `<option value="${esc(c.customer)}">`).join('')}</datalist>
+      <p class="sub" style="margin-top:10px">A stack of tickets at once: fill in the <a href="/api/template/tonnage" style="color:var(--text2)">tonnage spreadsheet</a> (Date, Customer, Size, Tons, Ticket, Invoice, Note) and upload it on the <a href="#data" style="color:var(--text2)">Data</a> page. Use the customer name as it is in Docket so it matches.</p>
+    </div>
+
+    <div class="card">
+      <h2>Per customer</h2>
+      <p class="sub">Since ${esc(D.industry?.from || 'the first invoice')}. Worst margin per haul first; click a heading to sort. <span class="tag" style="opacity:.6">est.</span> = tons estimated, <span class="tag">tickets</span> = from logged tickets.</p>
+      <input placeholder="Find a customer" value="${esc(tonFilter)}" oninput="tonFilter=this.value;renderTonnage();document.getElementById('tonq').focus()" id="tonq" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 9px;margin-bottom:10px;width:260px">
+      <div style="overflow-x:auto;max-height:620px"><table>
+        <tr>${th('customer', 'Customer', false)}${th('hauls', 'Hauls')}${th('revenuePerHaul', 'Paid per haul')}${th('tons', 'Tons')}${th('tonsPerHaul', 'Tons / haul')}${th('landfill', 'Landfill cost')}${th('truck', 'Truck cost')}${th('margin', 'Margin')}${th('marginPerHaul', 'Margin / haul')}${th('owBilled', 'Overweight billed')}${th('unbilled', 'Not billed')}</tr>
+        ${rows.map(c => `<tr><td>${esc(c.customer)}${c.peerless ? '<span class="tag">Peerless</span>' : ''}</td><td class="num">${c.hauls}</td><td class="num">${usd(c.revenuePerHaul)}</td>
+          <td class="num">${c.tons.toFixed(1)} ${basisTag(c)}</td><td class="num">${c.tonsPerHaul ?? '—'}</td><td class="num">${usd(c.landfill)}</td><td class="num">${usd(c.truck)}</td>
+          <td class="num ${c.margin < 0 ? 'bad' : ''}">${usd(c.margin)}</td><td class="num ${c.marginPerHaul < 0 ? 'bad' : ''}">${usd(c.marginPerHaul)}</td>
+          <td class="num">${c.owEvents ? `${c.owBilled ? usd(c.owBilled) : ''} <span class="sub">(${c.owEvents}${c.owUnpriced ? `, ${c.owUnpriced} on a mixed invoice` : ''})</span>` : '—'}</td><td class="num ${c.unbilled ? 'bad' : ''}">${c.unbilled ? usd(c.unbilled) : '—'}</td></tr>`).join('')}
+      </table></div>
+    </div>
+
+    <div class="grid two">
+      <div class="card"><h2>Recent tickets</h2>
+        ${t.recentTickets.length ? `<table><tr><th>Date</th><th>Customer</th><th class="num">Tons</th><th>Ticket</th><th></th></tr>
+          ${t.recentTickets.map(x => `<tr><td>${esc(x.date)}</td><td>${esc(x.customer)}</td><td class="num">${x.tons}</td><td>${esc(x.ticket)}</td><td><button class="x" title="Delete" onclick="delLog('tonnage', ${esc(JSON.stringify(x.key))})">✕</button></td></tr>`).join('')}</table>` : '<div class="empty">No tickets logged yet.</div>'}
+      </div>
+      <div class="card"><h2>Rates</h2>
+        <form class="entry" onsubmit="saveRates(event)">
+          <label>Landfill $ per ton<input type="number" step="0.01" name="landfillPerTon" value="${R.landfillPerTon}"></label>
+          <label>Overweight fee $ per ton<input type="number" step="0.01" name="overweightPerTon" value="${R.overweightPerTon}"></label>
+          <label>Free tons, 15-yard<input type="number" step="0.1" name="allowance15" value="${R.allowance15}"></label>
+          <label>Free tons, 20-yard and up<input type="number" step="0.1" name="allowance20" value="${R.allowance20}"></label>
+          <div><button class="btn" type="submit">Save rates</button></div>
+        </form>
+        <p class="sub" style="margin-top:8px">10-yard dumpsters use the 15-yard allowance. Change these when the landfill or your price changes.</p>
+      </div>
+    </div>`;
+}
+
+const TRUCK_TYPES = ['Fuel', 'Maintenance', 'Repair', 'Tires', 'Insurance', 'Registration & taxes', 'Loan payment', 'Driver pay', 'Dumpster repair', 'Other'];
+function renderTrucks() {
+  const el = document.getElementById('p-trucks'), T = D.trucks || { trucks: [], recent: [] };
+  const names = T.trucks.map(t => t.truck); if (!names.length) names.push('Truck 1');
+  const num = (v, d = 0) => v == null ? '—' : Number(v).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+  const qb = T.qboVehicle;
+  const form = `
+    <div class="card">
+      <h2>Log fuel, mileage or a bill</h2>
+      <form class="entry" data-kind="truck" onsubmit="submitLog(event,'truck')">
+        <label>Date<input type="date" name="date" required value="${todayISO()}"></label>
+        <label>Truck<input name="truck" list="trucklist" value="${esc(names[0])}"></label>
+        <label>Type<select name="type">${TRUCK_TYPES.map(x => `<option>${x}</option>`).join('')}</select></label>
+        <label>Amount $<input type="number" step="0.01" name="amount" placeholder="0.00"></label>
+        <label>Gallons (fuel)<input type="number" step="0.001" name="gallons"></label>
+        <label>Odometer<input type="number" step="1" name="odometer"></label>
+        <label>Vendor<input name="vendor"></label>
+        <label>Note<input name="note" placeholder="e.g. oil change, brakes"></label>
+        <div><button class="btn primary" type="submit">Save</button> <span class="msg sub"></span></div>
+      </form>
+      <datalist id="trucklist">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <p class="sub" style="margin-top:10px">Put the odometer on every fuel fill: miles, MPG and cost per mile come from it. A mileage check alone can be saved with no amount. Write "oil" in the note on an oil change to track miles since. Many at once: the <a href="/api/template/truck" style="color:var(--text2)">truck spreadsheet</a> (Date, Truck, Type, Amount, Gallons, Odometer, Vendor, Note), uploaded on the <a href="#data" style="color:var(--text2)">Data</a> page.</p>
+    </div>`;
+  const truckCard = t => `
+    <div class="card">
+      <h2>${esc(t.truck)}</h2>
+      <p class="sub">${t.entries} entries, ${esc(t.from)} to ${esc(t.to)}.</p>
+      <div class="grid tiles">
+        ${tile(t.perMile != null ? usdc(t.perMile) : '—', 'All-in cost per mile', t.miles ? `${usd(t.total)} over ${num(t.miles)} miles` : 'Needs two odometer readings')}
+        ${tile(t.mpg != null ? num(t.mpg, 1) : '—', 'Miles per gallon', t.pricePerGallon ? `${usdc(t.pricePerGallon)} a gallon average` : 'Needs fuel fills with gallons and odometer')}
+        ${tile(t.fuelPerMile != null ? usdc(t.fuelPerMile) : '—', 'Fuel per mile', `${usd(t.fuelCost)} fuel, ${num(t.gallons)} gallons`)}
+        ${tile(t.miles ? usdc(((t.byType.Maintenance || 0) + (t.byType.Repair || 0) + (t.byType.Tires || 0)) / t.miles) : '—', 'Maintenance & repairs per mile', usd((t.byType.Maintenance || 0) + (t.byType.Repair || 0) + (t.byType.Tires || 0)))}
+        ${tile(num(t.currentOdometer), 'Odometer', t.oilChange ? (t.oilChange.milesSince != null ? `${num(t.oilChange.milesSince)} miles since the oil change (${esc(t.oilChange.date)})` : `Oil changed ${esc(t.oilChange.date)}`) : 'No oil change logged')}
+        ${tile(usd(t.perMonth), 'Average a month', `${t.months.length} month${t.months.length === 1 ? '' : 's'} logged`)}
+      </div>
+      <div class="grid two">
+        <div><h3 style="font-size:13px;margin:0 0 6px">Where the money goes</h3>
+          ${hbars(Object.entries(t.byType).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ label: k, value: v })), { color: css('--s-expense') })}</div>
+        <div style="overflow-x:auto"><h3 style="font-size:13px;margin:0 0 6px">By month</h3><table>
+          <tr><th>Month</th><th class="num">Miles</th><th class="num">Gallons</th><th class="num">Fuel</th><th class="num">Maint. &amp; repair</th><th class="num">Fixed</th><th class="num">Total</th><th class="num">Per mile</th><th class="num">Per task</th></tr>
+          ${t.months.map(m => `<tr><td>${monthName(m.month, true)}${m.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${num(m.miles)}</td><td class="num">${num(m.gallons, 1)}</td><td class="num">${usd(m.fuel)}</td><td class="num">${usd(m.maintenance)}</td><td class="num">${usd(m.fixed)}</td><td class="num">${usd(m.total)}</td><td class="num">${m.perMile != null ? usdc(m.perMile) : '—'}</td><td class="num">${m.tasks ? usdc(m.total / m.tasks) : '—'}</td></tr>`).join('')}
+        </table></div>
+      </div>
+    </div>`;
+  el.innerHTML = `
+    <div class="grid tiles">
+      ${tile(T.perTask != null ? usdc(T.perTask) : '—', 'Truck cost per driver task', T.perTask != null ? `From the log, ${T.perTaskMonths.map(m => monthName(m)).join(', ')}` : 'Log a full month to see this')}
+      ${tile(qb ? usdc(qb.perTask) : '—', 'QuickBooks vehicle accounts per task', qb ? `${usd(qb.perMonth)} a month, repairs and vehicle tax only` : '')}
+      ${tile(T.trucks.length || 1, 'Trucks', 'One driver')}
+    </div>
+    ${form}
+    ${T.trucks.length ? T.trucks.map(truckCard).join('') : `<div class="card"><h2>Nothing logged yet</h2><p class="sub">What to log, for each truck:</p><ul class="sub">
+      <li><b>Fuel</b>: every fill, with gallons, dollars and the odometer. This gives miles, MPG, fuel per mile and cost per mile.</li>
+      <li><b>Maintenance</b> (oil, filters, grease, inspections), <b>Repair</b> and <b>Tires</b>, with the odometer.</li>
+      <li><b>Insurance</b>, <b>Registration &amp; taxes</b> (plates, RUT-50) and <b>Loan payment</b>, when paid.</li>
+      <li><b>Driver pay</b> if you want each customer's margin to include labor.</li>
+      <li><b>Dumpster repair</b> for the cans themselves.</li></ul></div>`}
+    <div class="card"><h2>Recent entries</h2>
+      ${T.recent.length ? `<table><tr><th>Date</th><th>Truck</th><th>Type</th><th class="num">Amount</th><th class="num">Gallons</th><th class="num">Odometer</th><th>Vendor / note</th><th></th></tr>
+        ${T.recent.map(e => `<tr><td>${esc(e.date)}</td><td>${esc(e.truck)}</td><td>${esc(e.type)}</td><td class="num">${e.amount ? usdc(e.amount) : '—'}</td><td class="num">${num(e.gallons, 1)}</td><td class="num">${num(e.odometer)}</td><td>${esc([e.vendor, e.note].filter(Boolean).join(' · '))}</td><td><button class="x" title="Delete" onclick="delLog('truck', ${esc(JSON.stringify(e.key))})">✕</button></td></tr>`).join('')}</table>` : '<div class="empty">No entries yet.</div>'}
+    </div>`;
+}
+
 function renderIndustry() {
   const x = D.industry, el = document.getElementById('p-industry');
   if (!x) { el.innerHTML = `<div class="card"><h2>Compared with the industry</h2><div class="note">Needs Docket invoices. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`; return; }
@@ -571,6 +759,7 @@ function renderData() {
         <li><b>QuickBooks → Reports → Profit and Loss</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once QuickBooks is connected.)</li>
         <li><b>QuickBooks → Reports → A/R Aging Summary</b>: Export to Excel. (Skip once connected.)</li>
         <li><b>QuickBooks → Reports → Balance Sheet</b>: set the date, Export to Excel. (Skip once connected.)</li>
+        <li><b>Tonnage log</b> or <b>Truck log</b> spreadsheets (templates on the Tonnage and Trucks pages).</li>
         <li><b>QuickBooks → Reports → Statement of Cash Flows</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once connected.)</li>
       </ol>
     </div>
@@ -633,7 +822,7 @@ async function qbo(action) {
 }
 
 // ── Routing & load ──
-const PAGES = { overview: renderOverview, costs: renderCosts, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
+const PAGES = { overview: renderOverview, costs: renderCosts, tonnage: renderTonnage, trucks: renderTrucks, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
 function show() {
   const page = (location.hash || '#overview').slice(1);
   const p = PAGES[page] ? page : 'overview';

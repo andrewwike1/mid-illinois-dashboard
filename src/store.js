@@ -7,6 +7,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { serviceCategory } from './importers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -14,12 +15,14 @@ const FILE = path.join(DATA_DIR, 'store.json');
 
 let db = blank();
 function blank() {
-  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboBalance: null, qboCashFlow: null, qboLive: null, uploads: [] };
+  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboBalance: null, qboCashFlow: null, qboLive: null, uploads: [], tonnage: {}, truckLog: {}, settings: {} };
 }
 
 export async function loadStore() {
   try { db = { ...blank(), ...JSON.parse(await fs.readFile(FILE, 'utf8')) }; }
   catch { db = blank(); }
+  // Categories are re-derived on load, so a rule change reaches invoices imported earlier.
+  for (const i of Object.values(db.invoices)) for (const l of i.lines || []) l.category = serviceCategory(l.item);
   console.log(`[Store] ${Object.keys(db.invoices).length} invoices, ${Object.keys(db.payments).length} payments, ${Object.keys(db.expenses).length} expenses`);
 }
 
@@ -50,8 +53,10 @@ export async function applyImport(parsed, filename) {
   if (parsed.pnl) db.qboPnl = { ...parsed.pnl, source: 'upload', updatedAt: new Date().toISOString() };
   if (parsed.balance) db.qboBalance = { ...parsed.balance, source: 'upload', updatedAt: new Date().toISOString() };
   if (parsed.cashflow) db.qboCashFlow = { ...parsed.cashflow, source: 'upload', updatedAt: new Date().toISOString() };
+  if (parsed.tonnage) merge('tonnage', parsed.tonnage);
+  if (parsed.truckLog) merge('truckLog', parsed.truckLog);
   if (parsed.aging) db.qboAging = { ...parsed.aging, source: 'upload', updatedAt: new Date().toISOString() };
-  const list = parsed.invoices || parsed.payments || parsed.expenses || [];
+  const list = parsed.invoices || parsed.payments || parsed.expenses || parsed.tonnage || parsed.truckLog || [];
   const dates = list.map(r => r.date).filter(Boolean).sort();
   const entry = {
     at: new Date().toISOString(), file: String(filename).slice(0, 120), kind: parsed.kind, label: parsed.label,
@@ -66,4 +71,22 @@ export async function applyImport(parsed, filename) {
 export async function setQboLive(live) {
   db.qboLive = live;
   await save();
+}
+
+// Single entries from the dashboard's forms. bucket is 'tonnage' or 'truckLog'.
+export async function addEntry(bucket, rec) {
+  db[bucket][rec.key] = { ...rec, enteredAt: new Date().toISOString() };
+  await save();
+  return db[bucket][rec.key];
+}
+export async function removeEntry(bucket, key) {
+  const had = !!db[bucket][key];
+  delete db[bucket][key];
+  if (had) await save();
+  return had;
+}
+export async function setSettings(patch) {
+  db.settings = { ...db.settings, ...patch };
+  await save();
+  return db.settings;
 }

@@ -173,6 +173,9 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     intercompanyShare12: totalRev12 ? Math.round(sum(custList.filter(c => c.intercompany), c => c.revenue) / totalRev12 * 100) : null,
   };
 
+  const costs = operatingCosts(Object.values(db.invoices), db.qboLive?.pnl || db.qboPnl, today);
+  const trucks = truckTracker(Object.values(db.truckLog || {}), Object.values(db.invoices), costs, today);
+  const tonnage = tonnageTracker(Object.values(db.invoices), Object.values(db.tonnage || {}), rates(db.settings), costs, trucks);
   return {
     today, kpis, monthly, forecast, ar,
     services,
@@ -188,7 +191,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     booksCashFlow: db.qboLive?.cashflow ? { ...db.qboLive.cashflow, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboCashFlow,
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
     industry: industryCompare(Object.values(db.invoices)),
-    costs: operatingCosts(Object.values(db.invoices), db.qboLive?.pnl || db.qboPnl, today),
+    costs, tonnage, trucks,
     uploads: db.uploads.slice(0, 20),
   };
 }
@@ -368,4 +371,182 @@ export function operatingCosts(invoices, pnl, today) {
   const byAccount = accts => accts.map(a => ({ account: a.account, total: r2(Object.values(a.values).reduce((t, v) => t + v, 0)) }));
   return { rows, avg, cleanFrom: BOOKS_CLEAN_FROM, disposalAccounts: byAccount(disposalAccts), truckAccounts: byAccount(truckAccts),
     source: pnl.source || 'upload' };
+}
+
+// ── Tonnage per customer ─────────────────────────────────────────────
+// What each customer's dumps cost us at the landfill against what they paid. Neither Docket
+// nor QuickBooks records weight, so tons come from two places:
+//  · dump tickets logged on the dashboard (actual), and
+//  · for hauls with no ticket, an estimate: an overweight fee means allowance + fee ÷ rate
+//    tons; a haul without one is counted at the allowance, the most it can weigh unbilled.
+export function rates(settings = {}) {
+  return { landfillPerTon: settings.landfillPerTon ?? 76.55, overweightPerTon: settings.overweightPerTon ?? 85,
+    allowance15: settings.allowance15 ?? 2, allowance20: settings.allowance20 ?? 3 };
+}
+const allowanceFor = (R, size) => (size && size >= 20 ? R.allowance20 : R.allowance15);
+const custKey = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+export function tonnageTracker(invoices, tickets, R, costs, trucks) {
+  const inv = invoices.filter(i => i.total > 0 || i.lines.some(l => l.category === 'Overweight'));
+  if (!inv.length) return null;
+  const truckPerTask = trucks?.perTask ?? costs?.avg?.truckPerTask ?? null;
+  const truckBasis = trucks?.perTask != null ? 'truck log' : costs?.avg?.truckPerTask != null ? 'QuickBooks vehicle accounts' : null;
+  const C = new Map();
+  const get = name => {
+    const k = custKey(name);
+    if (!C.has(k)) C.set(k, { customer: name, peerless: PEERLESS.test(name), hauls: 0, dropOffs: 0, exchanges: 0, sizes: {}, revenue: 0,
+      owEvents: 0, owBilled: 0, owUnpriced: 0, estTons: 0, owDates: [], tickets: [] });
+    return C.get(k);
+  };
+  for (const i of inv) {
+    const c = get(i.customer);
+    c.revenue += i.total;
+    for (const l of i.lines) {
+      if (l.category !== 'Rental (drop-off)' && l.category !== 'Exchange') continue;
+      const n = l.qty > 0 && l.qty < 20 ? l.qty : 1, sz = sizeOf(l.item) || 15;
+      c.hauls += n; c.sizes[sz] = (c.sizes[sz] || 0) + n;
+      if (l.category === 'Exchange') c.exchanges += n; else c.dropOffs += n;
+    }
+  }
+  for (const c of C.values()) c.mainSize = Number(Object.entries(c.sizes).sort((a, b) => b[1] - a[1])[0]?.[0]) || 15;
+  // Overweight events. The fee is known when the invoice holds nothing else that costs money.
+  for (const i of inv) {
+    if (!i.lines.some(l => l.category === 'Overweight')) continue;
+    const c = get(i.customer);
+    const sz = i.lines.map(l => sizeOf(l.item)).find(Boolean) || c.mainSize;
+    c.owEvents++; c.owDates.push(i.date);
+    const feeKnown = i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up');
+    const fee = feeKnown ? (i.subtotal || i.total) : 0;
+    if (feeKnown) c.owBilled += fee; else c.owUnpriced++;
+    c.estTons += allowanceFor(R, sz) + fee / R.overweightPerTon;
+  }
+  // Hauls with no overweight charge weigh somewhere up to the allowance. How far up is worked
+  // out from the landfill bills: tons paid for in complete months (QuickBooks ÷ rate), less the
+  // tons the overweight hauls account for, spread over the rest. Without the bills: the allowance.
+  let calib = null, plainShare = 1;
+  if (costs?.avg) {
+    const ms = new Set(costs.avg.months);
+    let plainAllow = 0, plainHauls = 0, owTons = 0, owHauls = 0;
+    for (const i of inv) {
+      if (!ms.has(i.date.slice(0, 7))) continue;
+      const ow = i.lines.some(l => l.category === 'Overweight');
+      const feeKnown = ow && i.lines.every(l => l.category === 'Overweight' || l.category === 'Pick-up');
+      if (ow) { owHauls++; owTons += allowanceFor(R, i.lines.map(l => sizeOf(l.item)).find(Boolean) || 15) + (feeKnown ? (i.subtotal || i.total) / R.overweightPerTon : 0); }
+      for (const l of i.lines) if (l.category === 'Rental (drop-off)' || l.category === 'Exchange') { plainHauls++; plainAllow += allowanceFor(R, sizeOf(l.item) || 15); }
+    }
+    // Overweight charges usually come on their own invoice, after the haul: take those hauls out.
+    const avgAllow = plainHauls ? plainAllow / plainHauls : R.allowance15;
+    plainHauls = Math.max(0, plainHauls - owHauls); plainAllow = plainHauls * avgAllow;
+    const paid = costs.rows.filter(r => ms.has(r.month)).reduce((t, r) => t + r.disposal, 0);
+    const tonsPaid = paid / R.landfillPerTon;
+    const plainTons = Math.max(0, tonsPaid - owTons);
+    const raw = plainAllow ? plainTons / plainAllow : 1;
+    plainShare = Math.min(1, Math.max(0.3, raw));
+    calib = { months: costs.avg.months, landfillPaid: r2(paid), tonsPaid: r2(tonsPaid), owHauls, owTons: r2(owTons), plainHauls,
+      plainTonsPerHaul: plainHauls ? r2(plainTons / plainHauls) : null, allowancePerHaul: r2(avgAllow), share: r2(raw),
+      overAllowance: raw > 1, unexplainedTons: raw > 1 ? r2(plainTons - plainAllow) : 0,
+      unexplainedCost: raw > 1 ? r2((plainTons - plainAllow) * R.landfillPerTon) : 0 };
+  }
+  for (const c of C.values()) {
+    const plain = Math.max(0, c.hauls - c.owEvents);
+    const perHaulAllowance = Object.entries(c.sizes).reduce((t, [sz, n]) => t + allowanceFor(R, Number(sz)) * n, 0) / (c.hauls || 1) || allowanceFor(R, c.mainSize);
+    c.estTons += plain * perHaulAllowance * plainShare;
+  }
+  // Dump tickets: actual tons. Flag a ticket over the allowance with no overweight invoice
+  // from 3 days before to 30 days after the dump.
+  const flagged = [];
+  for (const t of tickets) {
+    const c = get(t.customer), sz = t.size || c.mainSize, allow = allowanceFor(R, sz);
+    const owed = Math.max(0, t.tons - allow) * R.overweightPerTon;
+    const billed = c.owDates.some(d => d >= addDays(t.date, -3) && d <= addDays(t.date, 30));
+    const row = { ...t, size: sz, allowance: allow, owed: r2(owed), billed, landfill: r2(t.tons * R.landfillPerTon) };
+    c.tickets.push(row);
+    if (owed > 0 && !billed) flagged.push({ ...row, customer: c.customer });
+  }
+  const customers = [...C.values()].filter(c => c.hauls || c.tickets.length).map(c => {
+    const logged = c.tickets.length, loggedTons = c.tickets.reduce((t, x) => t + x.tons, 0);
+    const unlogged = Math.max(0, c.hauls - logged);
+    const estPart = c.hauls ? c.estTons * (unlogged / c.hauls) : 0;
+    const tons = loggedTons + estPart;
+    const landfill = tons * R.landfillPerTon;
+    const tasks = c.dropOffs * 2 + c.exchanges;
+    const truck = truckPerTask != null ? tasks * truckPerTask : 0;
+    const margin = c.revenue - landfill - truck;
+    const unbilled = c.tickets.filter(x => x.owed > 0 && !x.billed).reduce((t, x) => t + x.owed, 0);
+    return { customer: c.customer, peerless: c.peerless, hauls: c.hauls, mainSize: c.mainSize, revenue: r2(c.revenue),
+      tons: r2(tons), tonsPerHaul: c.hauls ? r2(tons / c.hauls) : null, loggedTickets: logged, loggedTons: r2(loggedTons),
+      tonsBasis: !logged ? 'estimated' : unlogged ? 'mixed' : 'tickets',
+      landfill: r2(landfill), truck: r2(truck), margin: r2(margin), marginPerHaul: c.hauls ? r2(margin / c.hauls) : null,
+      revenuePerHaul: c.hauls ? r2(c.revenue / c.hauls) : null,
+      owEvents: c.owEvents, owBilled: r2(c.owBilled), owUnpriced: c.owUnpriced, unbilled: r2(unbilled) };
+  }).sort((a, b) => (a.marginPerHaul ?? 1e9) - (b.marginPerHaul ?? 1e9));
+
+  const all = customers.reduce((t, c) => ({ revenue: t.revenue + c.revenue, landfill: t.landfill + c.landfill, truck: t.truck + c.truck, tons: t.tons + c.tons, hauls: t.hauls + c.hauls }), { revenue: 0, landfill: 0, truck: 0, tons: 0, hauls: 0 });
+  return { rates: R, includedCost: { 15: r2(R.allowance15 * R.landfillPerTon), 20: r2(R.allowance20 * R.landfillPerTon) },
+    overweightMarginPerTon: r2(R.overweightPerTon - R.landfillPerTon), truckPerTask: truckPerTask != null ? r2(truckPerTask) : null, truckBasis,
+    customers, flagged: flagged.sort((a, b) => b.owed - a.owed), calib,
+    totals: { ...Object.fromEntries(Object.entries(all).map(([k, v]) => [k, r2(v)])), losing: customers.filter(c => c.margin < 0).length,
+      tickets: tickets.length, unbilled: r2(flagged.reduce((t, x) => t + x.owed, 0)) },
+    recentTickets: [...tickets].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25) };
+}
+
+// ── Cost per truck ───────────────────────────────────────────────────
+// From the truck log: fuel fills (gallons, odometer), maintenance and repairs, and fixed
+// bills (insurance, registration, loan payments). Miles come from odometer readings.
+const VARIABLE = ['Fuel', 'Maintenance', 'Repair', 'Tires'];
+export function truckTracker(entries, invoices, costs, today) {
+  const qboVehicle = costs?.avg ? { perMonth: costs.avg.truckPerMonth, perTask: costs.avg.truckPerTask, months: costs.avg.months } : null;
+  if (!entries.length) return { trucks: [], perTask: null, qboVehicle, recent: [] };
+  const tasksByMonth = {};
+  for (const i of invoices) {
+    if (!(i.total > 0)) continue;
+    const m = i.date.slice(0, 7);
+    if (i.lines.some(l => l.category === 'Rental (drop-off)')) tasksByMonth[m] = (tasksByMonth[m] || 0) + 2;
+    if (i.lines.some(l => l.category === 'Exchange')) tasksByMonth[m] = (tasksByMonth[m] || 0) + 1;
+  }
+  const byTruck = new Map();
+  for (const e of entries) { if (!byTruck.has(e.truck)) byTruck.set(e.truck, []); byTruck.get(e.truck).push(e); }
+  const thisMonth = today.slice(0, 7);
+  const trucks = [...byTruck.entries()].map(([truck, list]) => {
+    list.sort((a, b) => a.date.localeCompare(b.date) || (a.odometer || 0) - (b.odometer || 0));
+    const odos = list.filter(e => e.odometer).map(e => ({ date: e.date, odo: e.odometer }));
+    const miles = odos.length > 1 ? odos.at(-1).odo - odos[0].odo : null;
+    const byType = {};
+    for (const e of list) byType[e.type] = r2((byType[e.type] || 0) + e.amount);
+    const fills = list.filter(e => e.type === 'Fuel');
+    const gallons = fills.reduce((t, e) => t + (e.gallons || 0), 0), fuelCost = fills.reduce((t, e) => t + e.amount, 0);
+    const fillsOdo = fills.filter(e => e.odometer && e.gallons);
+    // MPG: miles between the first and last fill over the gallons bought after the first.
+    const mpg = fillsOdo.length > 1 ? (fillsOdo.at(-1).odometer - fillsOdo[0].odometer) / fillsOdo.slice(1).reduce((t, e) => t + e.gallons, 0) : null;
+    const variable = VARIABLE.reduce((t, k) => t + (byType[k] || 0), 0);
+    const total = Object.values(byType).reduce((t, v) => t + v, 0);
+    const months = {};
+    for (const e of list) {
+      const m = e.date.slice(0, 7), M = months[m] = months[m] || { month: m, total: 0, fuel: 0, maintenance: 0, fixed: 0, gallons: 0, maxOdo: null };
+      M.total += e.amount; M.gallons += e.gallons || 0;
+      if (e.type === 'Fuel') M.fuel += e.amount; else if (VARIABLE.includes(e.type)) M.maintenance += e.amount; else M.fixed += e.amount;
+      if (e.odometer) M.maxOdo = Math.max(M.maxOdo || 0, e.odometer);
+    }
+    const mlist = Object.values(months).sort((a, b) => a.month.localeCompare(b.month));
+    let prev = odos[0]?.odo ?? null;
+    for (const M of mlist) { M.miles = M.maxOdo && prev != null ? Math.max(0, M.maxOdo - prev) : null; if (M.maxOdo) prev = M.maxOdo;
+      M.tasks = tasksByMonth[M.month] || 0; M.perMile = M.miles ? r2(M.total / M.miles) : null; M.partial = M.month >= thisMonth;
+      for (const k of ['total', 'fuel', 'maintenance', 'fixed', 'gallons']) M[k] = r2(M[k]); }
+    const lastOil = [...list].reverse().find(e => /oil/i.test(e.note) || /oil/i.test(e.vendor));
+    const current = odos.at(-1)?.odo ?? null;
+    const spanMonths = mlist.length;
+    return { truck, entries: list.length, from: list[0].date, to: list.at(-1).date, currentOdometer: current, miles,
+      gallons: r2(gallons), fuelCost: r2(fuelCost), pricePerGallon: gallons ? r2(fuelCost / gallons) : null, mpg: mpg ? r2(mpg) : null,
+      byType, variable: r2(variable), total: r2(total),
+      perMile: miles ? r2(total / miles) : null, variablePerMile: miles ? r2(variable / miles) : null, fuelPerMile: miles ? r2(fuelCost / miles) : null,
+      perMonth: spanMonths ? r2(total / spanMonths) : null, months: mlist,
+      oilChange: lastOil ? { date: lastOil.date, odometer: lastOil.odometer, milesSince: lastOil.odometer && current ? current - lastOil.odometer : null } : null };
+  });
+  // Truck cost per driver task across the fleet, over complete months that have log entries.
+  const mset = new Set(trucks.flatMap(t => t.months.filter(m => !m.partial).map(m => m.month)));
+  const cost = trucks.reduce((t, tr) => t + tr.months.filter(m => mset.has(m.month)).reduce((s, m) => s + m.total, 0), 0);
+  const tasks = [...mset].reduce((t, m) => t + (tasksByMonth[m] || 0), 0);
+  return { trucks, perTask: tasks && cost ? r2(cost / tasks) : null, perTaskMonths: [...mset].sort(), qboVehicle,
+    recent: [...entries].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25) };
 }
