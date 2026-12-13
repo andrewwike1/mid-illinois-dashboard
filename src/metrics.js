@@ -174,6 +174,9 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
   };
 
   const costs = operatingCosts(Object.values(db.invoices), db.qboLive?.pnl || db.qboPnl, today);
+  const booksPnl = db.qboLive?.pnl || db.qboPnl, booksBs = db.qboLive?.balance || db.qboBalance, booksCf = db.qboLive?.cashflow || db.qboCashFlow;
+  const story = financialStory({ monthly, invoices, payments, pnl: booksPnl, bs: booksBs, cf: booksCf, thisMonth });
+  const customerMonthly = customerByMonth(invoices, months);
   const trucks = truckTracker(Object.values(db.truckLog || {}), Object.values(db.invoices), costs, today);
   const tonnage = tonnageTracker(Object.values(db.invoices), Object.values(db.tonnage || {}), rates(db.settings), costs, trucks);
   return {
@@ -191,7 +194,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     booksCashFlow: db.qboLive?.cashflow ? { ...db.qboLive.cashflow, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboCashFlow,
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
     industry: industryCompare(Object.values(db.invoices)),
-    costs, tonnage, trucks,
+    costs, tonnage, trucks, story, customerMonthly,
     uploads: db.uploads.slice(0, 20),
   };
 }
@@ -609,4 +612,143 @@ export function truckTracker(entries, invoices, costs, today) {
   const tasks = [...mset].reduce((t, m) => t + (tasksByMonth[m] || 0), 0);
   return { trucks, perTask: tasks && cost ? r2(cost / tasks) : null, perTaskMonths: [...mset].sort(), qboVehicle,
     recent: [...entries].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 25) };
+}
+
+// ── Customer revenue by month ────────────────────────────────────────
+export function customerByMonth(invoices, months) {
+  const C = new Map();
+  for (const i of invoices) {
+    const k = custKey(i.customer), m = monthOf(i.date);
+    if (!C.has(k)) C.set(k, { customer: i.customer, peerless: PEERLESS.test(i.customer), values: {}, total: 0, invoices: 0 });
+    const c = C.get(k), v = revenueOf(i);
+    c.values[m] = (c.values[m] || 0) + v; c.total += v; c.invoices++;
+  }
+  const rows = [...C.values()].filter(c => Math.abs(c.total) >= 0.005).map(c => ({ ...c, total: r2(c.total),
+    values: Object.fromEntries(Object.entries(c.values).map(([m, v]) => [m, r2(v)])),
+    activeMonths: Object.values(c.values).filter(v => v > 0).length })).sort((a, b) => b.total - a.total);
+  const totals = Object.fromEntries(months.map(m => [m, r2(rows.reduce((t, c) => t + (c.values[m] || 0), 0))]));
+  return { months, rows, totals };
+}
+
+// ── The financial story ──────────────────────────────────────────────
+// Ties the three sources together: Docket (what we invoiced and collected, every month since
+// June), QuickBooks (costs, profit, cash and debt; month by month only from October), and
+// the haul count. Everything here is worked out from the numbers, so it updates itself.
+const BUCKETS = [
+  ['landfill', 'Landfill (tonnage)', a => DISPOSAL_ACCT.test(a.account)],
+  ['truck', 'Truck', a => TRUCK_ACCT.test(a.account)],
+  ['driver', 'Driver pay & payroll taxes', a => a.section === 'cogs' && /labor|production|subcontract|payrol/i.test(a.account)],
+  ['jobs', 'Other job costs', a => a.section === 'cogs'],
+  ['office', 'Office pay & benefits', a => /administrative|payroll|401k|benefit|health|medical/i.test(a.account)],
+  ['facility', 'Yard: rent & utilities', a => /rent|utilit|bldg|building|grounds|property/i.test(a.account)],
+  ['interest', 'Loan interest', a => /interest/i.test(a.account)],
+  ['marketing', 'Advertising', a => /advertis|marketing/i.test(a.account)],
+  ['other', 'Everything else', () => true],
+];
+export function financialStory({ monthly, invoices, payments, pnl, bs, cf, thisMonth }) {
+  if (!pnl?.accounts) return null;
+  const full = monthly.filter(m => !m.partial && m.revenue != null);
+  const booksFrom = typeof BOOKS_CLEAN_FROM === 'string' ? BOOKS_CLEAN_FROM : '2026-10';
+  const clean = pnl.months.filter(m => m >= booksFrom && m < thisMonth);
+  const val = (rec, m) => rec?.[m] || 0;
+  const hauls = m => invoices.filter(i => monthOf(i.date) === m).reduce((t, i) => t + i.lines.filter(l => l.category === 'Rental (drop-off)' || l.category === 'Exchange').length, 0);
+  const pMonths = clean.map(m => {
+    const b = Object.fromEntries(BUCKETS.map(([k]) => [k, 0]));
+    const detail = Object.fromEntries(BUCKETS.map(([k]) => [k, []]));
+    for (const a of pnl.accounts) {
+      if (a.section !== 'cogs' && a.section !== 'expenses' && a.section !== 'otherExpenses') continue;
+      const v = val(a.values, m); if (!v) continue;
+      const [k] = BUCKETS.find(([, , f]) => f(a));
+      b[k] += v; detail[k].push({ account: a.account, amount: r2(v) });
+    }
+    const income = val(pnl.totals.income, m) + val(pnl.totals.otherIncome, m);
+    const net = pnl.totals.netIncome ? val(pnl.totals.netIncome, m) : income - Object.values(b).reduce((t, v) => t + v, 0);
+    const d = monthly.find(x => x.month === m) || {};
+    return { month: m, income: r2(income), net: r2(net), margin: income ? r2(net / income * 100) : null, costs: Object.fromEntries(Object.entries(b).map(([k, v]) => [k, r2(v)])), detail,
+      invoiced: d.revenue ?? null, collected: d.collected ?? null, peerless: d.intercompany ?? null, hauls: hauls(m) };
+  });
+  const sumK = (arr, f) => arr.reduce((t, x) => t + (f(x) || 0), 0);
+  const P = pMonths.length ? {
+    months: clean, income: r2(sumK(pMonths, x => x.income)), net: r2(sumK(pMonths, x => x.net)), hauls: sumK(pMonths, x => x.hauls),
+    invoiced: r2(sumK(pMonths, x => x.invoiced)), collected: r2(sumK(pMonths, x => x.collected)), peerless: r2(sumK(pMonths, x => x.peerless)),
+    costs: Object.fromEntries(BUCKETS.map(([k]) => [k, r2(sumK(pMonths, x => x.costs[k]))])),
+  } : null;
+  if (P) {
+    P.totalCost = r2(Object.values(P.costs).reduce((t, v) => t + v, 0));
+    P.margin = P.income ? r2(P.net / P.income * 100) : null;
+    P.per100 = BUCKETS.map(([k, label]) => ({ key: k, label, amount: P.costs[k], per100: P.income ? r2(P.costs[k] / P.income * 100) : null })).filter(x => Math.abs(x.amount) > 0.5);
+    P.perHaul = P.hauls ? { revenueBooks: r2(P.income / P.hauls), revenueInvoiced: r2(P.invoiced / P.hauls),
+      ...Object.fromEntries(BUCKETS.map(([k]) => [k, r2(P.costs[k] / P.hauls)])), totalCost: r2(P.totalCost / P.hauls), net: r2(P.net / P.hauls) } : null;
+    P.gap = r2(P.invoiced - P.income);                 // invoiced in Docket but not booked as income
+    P.netIfInvoiced = r2(P.invoiced - P.totalCost);
+    P.breakEvenHauls = P.perHaul && P.perHaul.revenueBooks > 0 ? (() => {
+      // Fixed: office, yard, interest, advertising, other. Variable per haul: landfill, truck, driver, job costs.
+      const fixed = ['office', 'facility', 'interest', 'marketing', 'other'].reduce((t, k) => t + P.costs[k], 0) / clean.length;
+      const varPerHaul = ['landfill', 'truck', 'driver', 'jobs'].reduce((t, k) => t + P.costs[k], 0) / P.hauls;
+      const contrib = P.income / P.hauls - varPerHaul, contribInv = P.invoiced / P.hauls - varPerHaul;
+      return { fixedPerMonth: r2(fixed), varPerHaul: r2(varPerHaul), contribution: r2(contrib), haulsPerMonth: r2(P.hauls / clean.length),
+        breakEven: contrib > 0 ? Math.ceil(fixed / contrib) : null, breakEvenInvoiced: contribInv > 0 ? Math.ceil(fixed / contribInv) : null };
+    })() : null;
+  }
+
+  // Sales: Docket, full months.
+  const last = full.at(-1), prev = full.at(-2);
+  const best = [...full].sort((a, b) => b.revenue - a.revenue)[0];
+  const avg = full.length ? full.reduce((t, m) => t + m.revenue, 0) / full.length : null;
+  const salesMonths = monthly.filter(m => m.revenue != null).map(m => ({ month: m.month, revenue: m.revenue, peerless: m.intercompany || 0, others: r2(m.revenue - (m.intercompany || 0)),
+    collected: m.collected, hauls: hauls(m.month), perHaul: hauls(m.month) ? r2(m.revenue / hauls(m.month)) : null, partial: m.partial }));
+
+  // Cash and debt: QuickBooks balance sheet and cash flow.
+  let cash = null;
+  if (bs?.lines) {
+    // Only accounts below the liabilities header count as debt (loan fees are an asset).
+    const libStart = bs.lines.findIndex(l => /liabilit/i.test(l.label) && l.kind !== 'account');
+    const eqStart = bs.lines.findIndex((l, i) => i > libStart && /^equity$/i.test(l.label));
+    const acct = bs.lines.filter((l, i) => l.kind === 'account' && l.amount != null && i > libStart && (eqStart < 0 || i < eqStart));
+    const loans = acct.filter(l => /notes? payable|loan|line of credit/i.test(l.label));
+    const related = acct.filter(l => /due to|due from/i.test(l.label));
+    const months = (cf?.months || []).filter(m => m >= booksFrom);
+    const flows = months.map(m => {
+      const lines = (cf.lines || []).filter(l => l.section === 'financing');
+      const loanPaid = -lines.filter(l => /notes? payable|loan/i.test(l.label)).reduce((t, l) => t + val(l.values, m), 0);
+      const relatedFlow = lines.filter(l => /due to|due from/i.test(l.label)).reduce((t, l) => t + val(l.values, m), 0);
+      const ownerFlow = lines.filter(l => /equity|owner|draw|contribution|distribution/i.test(l.label)).reduce((t, l) => t + val(l.values, m), 0);
+      return { month: m, operating: r2(val(cf.totals.operating, m)), loanPrincipal: r2(loanPaid), related: r2(relatedFlow), owner: r2(ownerFlow),
+        investing: r2(val(cf.totals.investing, m)), change: r2(val(cf.totals.netChange, m)), partial: m >= thisMonth };
+    });
+    const fullFlows = flows.filter(f => !f.partial);
+    const principalPerMonth = fullFlows.length ? fullFlows.reduce((t, f) => t + f.loanPrincipal, 0) / fullFlows.length : null;
+    cash = { asOf: bs.asOf, cash: bs.totals['bank accounts'] ?? bs.totals['current assets'] ?? null,
+      loans: loans.map(l => ({ label: l.label, amount: l.amount })), debt: r2(loans.reduce((t, l) => t + l.amount, 0)),
+      related: related.map(l => ({ label: l.label, amount: l.amount })), equity: bs.totals.equity ?? null, assets: bs.totals.assets ?? null,
+      flows, principalPerMonth: principalPerMonth != null ? r2(principalPerMonth) : null };
+    if (P) {
+      const interestPerMonth = P.costs.interest / clean.length;
+      cash.debtServicePerMonth = principalPerMonth != null ? r2(principalPerMonth + interestPerMonth) : null;
+      cash.monthlyOutflow = r2(P.totalCost / clean.length + (principalPerMonth || 0));
+      cash.monthsCovered = cash.monthlyOutflow && cash.cash != null ? r2(cash.cash / cash.monthlyOutflow) : null;
+    }
+  }
+
+  // The plain-language read, in order of importance.
+  const pct = v => `${Math.round(v)}%`, usd0 = v => (v < 0 ? '−$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
+  const mname = m => new Date(m + '-15T12:00:00Z').toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
+  const headline = [];
+  if (last && avg) headline.push(`We invoiced ${usd0(last.revenue)} in ${mname(last.month)}${prev ? `, ${last.revenue >= prev.revenue ? 'up' : 'down'} ${pct(Math.abs(last.revenue / prev.revenue - 1) * 100)} from ${mname(prev.month)}` : ''}. Since ${mname(full[0].month)} we've averaged ${usd0(avg)} a month; ${mname(best.month)} was the best at ${usd0(best.revenue)}.`);
+  if (P) {
+    headline.push(`On the books, ${P.months.map(mname).join(' and ')} ${P.net >= 0 ? 'made' : 'lost'} ${usd0(Math.abs(P.net))} together (${P.margin != null ? `${P.margin.toFixed(1)}% of income` : ''}): ${pMonths.map(x => `${mname(x.month)} ${usd0(x.net)}`).join(', ')}.`);
+    const top = [...P.per100].sort((a, b) => b.amount - a.amount)[0];
+    if (top) headline.push(`${top.label} is the biggest cost: ${usd0(top.per100)} of every $100 that comes in.`);
+    if (P.gap > 500) headline.push(`QuickBooks shows ${usd0(P.gap)} less income than Docket invoiced over those months${P.peerless ? ` (${usd0(P.peerless)} of what Docket invoiced was to Peerless)` : ''}. If that money is real, profit was about ${usd0(P.netIfInvoiced)}, not ${usd0(P.net)}. Closing that gap is the first thing to sort out.`);
+    if (P.breakEvenHauls?.breakEven) headline.push(`The fixed costs (office, yard, interest, advertising) run about ${usd0(P.breakEvenHauls.fixedPerMonth)} a month. Each haul leaves about ${usd0(P.breakEvenHauls.contribution)} after landfill, driver and truck, so it takes about ${P.breakEvenHauls.breakEven} hauls a month to break even on the books; we're doing about ${Math.round(P.breakEvenHauls.haulsPerMonth)}.`);
+  }
+  const lastFlow = cash?.flows?.filter(f => !f.partial).at(-1);
+  if (lastFlow && Math.abs(lastFlow.change) > 1000) {
+    const parts = [['the business itself', lastFlow.operating], ['loan principal', -lastFlow.loanPrincipal], ['MMA Realty (related party)', lastFlow.related], ['owner and opening-balance entries', lastFlow.owner], ['equipment', lastFlow.investing]]
+      .filter(([, v]) => Math.abs(v) > 100).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+    const say = ([l, v]) => l === 'the business itself' ? `the business itself ${v >= 0 ? 'brought in' : 'used'} ${usd0(Math.abs(v))}` : v < 0 ? `${usd0(-v)} went out to ${l}` : `${usd0(v)} came in from ${l}`;
+    headline.push(`Cash ${lastFlow.change >= 0 ? 'rose' : 'fell'} ${usd0(Math.abs(lastFlow.change))} in ${mname(lastFlow.month)}: ${parts.map(say).join('; ')}.`);
+  }
+  if (cash?.cash != null) headline.push(`There's ${usd0(cash.cash)} in the bank and ${usd0(cash.debt)} owed on loans${cash.debtServicePerMonth ? `, costing about ${usd0(cash.debtServicePerMonth)} a month in principal and interest` : ''}.`);
+  return { headline, sales: { months: salesMonths, last, prev, best, avg: avg != null ? r2(avg) : null, fullMonths: full.length }, profit: P, profitMonths: pMonths, cash };
 }

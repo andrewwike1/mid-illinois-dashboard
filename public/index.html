@@ -221,9 +221,124 @@ function monthTable(months) {
 
 function renderBooks() {
   const el = document.getElementById('p-books');
-  el.innerHTML = pnlSection(D.books) + balanceSection(D.booksBalance) + cashFlowSection(D.booksCashFlow, D.booksBalance);
+  el.innerHTML = storySection(D.story) + `
+    <h3 style="margin:26px 0 10px;font-size:15px">The statements</h3>
+    <details class="card"><summary style="cursor:pointer;font-weight:600">Profit and Loss, by month</summary><div style="margin-top:12px">${pnlSection(D.books)}</div></details>
+    <details class="card"><summary style="cursor:pointer;font-weight:600">Balance Sheet</summary><div style="margin-top:12px">${balanceSection(D.booksBalance)}</div></details>
+    <details class="card"><summary style="cursor:pointer;font-weight:600">Statement of Cash Flows</summary><div style="margin-top:12px">${cashFlowSection(D.booksCashFlow, D.booksBalance)}</div></details>`;
 }
 const srcTag = x => `<span class="tag">${x.source === 'live' ? 'QuickBooks, live' : 'QuickBooks upload'}</span>`;
+
+// ── Financials: the story first, statements underneath ──
+function storySection(st) {
+  if (!st) return `<div class="card"><h2>How we're doing</h2><div class="note">Needs the QuickBooks Profit and Loss by month and Docket invoices. Load them on the <a href="#data" style="color:#fff">Data</a> page.</div></div>`;
+  const S = st.sales, P = st.profit, C = st.cash;
+  const mn = m => monthName(m, true), pctf = v => v == null ? '—' : `${v.toFixed(1)}%`;
+  const chg = (a, b) => b ? `${a >= b ? '▲' : '▼'} ${Math.abs(Math.round((a / b - 1) * 100))}% vs ${monthName(S.prev.month)}` : '';
+  const sm = S.months;
+  // 1. Short version
+  let h = `
+    <div class="card" style="border-left:4px solid var(--accent)">
+      <h2>How we're doing</h2>
+      <ol style="margin:4px 0 0;padding-left:20px;line-height:1.65">${st.headline.map(x => `<li style="margin-bottom:6px">${esc(x)}</li>`).join('')}</ol>
+    </div>
+    <div class="grid tiles">
+      ${S.last ? tile(usd(S.last.revenue), `Invoiced in ${mn(S.last.month)}`, chg(S.last.revenue, S.prev?.revenue)) : ''}
+      ${P ? tile(`<span class="${P.net < 0 ? 'bad' : ''}">${usd(P.net)}</span>`, `Profit on the books, ${P.months.map(m => monthName(m)).join(' + ')}`, `${pctf(P.margin)} of income`) : ''}
+      ${P?.perHaul ? tile(usd(P.perHaul.net), 'Profit per haul (books)', `${usd(P.perHaul.revenueBooks)} in, ${usd(P.perHaul.totalCost)} out`) : ''}
+      ${C ? tile(usd(C.cash), 'Cash in the bank', C.monthsCovered ? `About ${C.monthsCovered.toFixed(1)} months of costs and loan payments` : `As of ${esc(C.asOf || '')}`) : ''}
+      ${C ? tile(usd(C.debt), 'Owed on loans', C.debtServicePerMonth ? `${usd(C.debtServicePerMonth)} a month principal + interest` : '') : ''}
+    </div>`;
+  // 2. Sales
+  h += `
+    <div class="card">
+      <h2>1. Sales: what we invoiced each month</h2>
+      <p class="sub">From Docket invoices. Peerless is our own restoration company, shown separately since it isn't outside demand.</p>
+      ${legend([[css('--s-revenue'), 'Outside customers'], [css('--text2'), 'Peerless'], [css('--s-collected'), 'Collected']])}
+      ${columns({ cats: sm.map(m => ({ label: monthName(m.month) + (m.partial ? '*' : '') })), labelLast: false,
+        series: [{ color: css('--s-revenue'), values: sm.map(m => m.others) }, { color: css('--text2'), values: sm.map(m => m.peerless) }, { color: css('--s-collected'), values: sm.map(m => m.collected) }],
+        fmtTip: i => { const m = sm[i]; return `<b>${mn(m.month)}${m.partial ? ' (so far)' : ''}</b><br>Invoiced ${usd(m.revenue)}<br>· outside customers ${usd(m.others)}<br>· Peerless ${usd(m.peerless)}<br>Collected ${usd(m.collected)}<br>${m.hauls} hauls, ${usd(m.perHaul)} each`; } })}
+      <div style="overflow-x:auto"><table style="margin-top:10px">
+        <tr><th>Month</th><th class="num">Invoiced</th><th class="num">Outside customers</th><th class="num">Peerless</th><th class="num">Collected</th><th class="num">Hauls</th><th class="num">Per haul</th></tr>
+        ${sm.map(m => `<tr><td>${mn(m.month)}${m.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(m.revenue)}</td><td class="num">${usd(m.others)}</td><td class="num">${usd(m.peerless)}</td><td class="num">${usd(m.collected)}</td><td class="num">${m.hauls}</td><td class="num">${usd(m.perHaul)}</td></tr>`).join('')}
+      </table></div>
+    </div>`;
+  // 3. Where the money goes
+  if (P) {
+    const ph = P.perHaul, be = P.breakEvenHauls;
+    h += `
+    <div class="grid two">
+      <div class="card">
+        <h2>2. Where each $100 goes</h2>
+        <p class="sub">${P.months.map(m => mn(m)).join(' and ')}, from QuickBooks: of every $100 of income booked.</p>
+        ${hbars(P.per100.map(x => ({ label: x.label, value: x.per100, tip: `${x.label}: ${usd(x.amount)} over ${P.months.length} months, $${x.per100.toFixed(2)} of every $100` })), { color: css('--s-expense'), fmt: v => '$' + v.toFixed(0), max: 50 })}
+        <div style="display:grid;grid-template-columns:minmax(110px,32%) 1fr;gap:10px;margin:8px 0 0;font-size:13px;font-weight:700"><div>Left as profit</div><div class="${P.net < 0 ? 'bad' : 'ok'}">$${(P.margin ?? 0).toFixed(2)}</div></div>
+      </div>
+      <div class="card">
+        <h2>3. One haul, start to finish</h2>
+        <p class="sub">The average haul in ${P.months.map(m => monthName(m)).join(' and ')} (${P.hauls} hauls).</p>
+        ${ph ? `<table>
+          <tr><td>Income booked per haul</td><td class="num"><b>${usd(ph.revenueBooks)}</b></td></tr>
+          <tr><td style="padding-left:14px">− Landfill</td><td class="num">${usd(ph.landfill)}</td></tr>
+          <tr><td style="padding-left:14px">− Driver pay &amp; taxes</td><td class="num">${usd(ph.driver)}</td></tr>
+          <tr><td style="padding-left:14px">− Truck</td><td class="num">${usd(ph.truck)}</td></tr>
+          ${ph.jobs ? `<tr><td style="padding-left:14px">− Other job costs</td><td class="num">${usd(ph.jobs)}</td></tr>` : ''}
+          <tr><td>= Left to cover the overhead</td><td class="num"><b>${usd(be?.contribution)}</b></td></tr>
+          <tr><td style="padding-left:14px">− Office, yard, interest, advertising, other</td><td class="num">${usd(ph.office + ph.facility + ph.interest + ph.marketing + ph.other)}</td></tr>
+          <tr><td><b>= Profit per haul</b></td><td class="num"><b class="${ph.net < 0 ? 'bad' : ''}">${usd(ph.net)}</b></td></tr>
+        </table>` : ''}
+        ${be?.breakEven ? `<div class="note" style="margin-top:12px">Overhead runs about <b>${usd(be.fixedPerMonth)} a month</b> whatever the volume, so it takes about <b>${be.breakEven} hauls a month</b> to break even at the income QuickBooks shows (we average ${Math.round(be.haulsPerMonth)}). At what Docket invoices, ${usd(ph.revenueInvoiced)} a haul, it would take ${be.breakEvenInvoiced}.</div>` : ''}
+      </div>
+    </div>`;
+    // 4. Profit by month
+    const rows = [['Income booked', x => x.income, true], ['Landfill', x => -x.costs.landfill], ['Driver pay & taxes', x => -x.costs.driver], ['Truck', x => -x.costs.truck], ['Other job costs', x => -x.costs.jobs],
+      ['Office pay & benefits', x => -x.costs.office], ['Yard: rent & utilities', x => -x.costs.facility], ['Loan interest', x => -x.costs.interest], ['Advertising', x => -x.costs.marketing], ['Everything else', x => -x.costs.other]];
+    h += `
+    <div class="card">
+      <h2>4. Profit by month</h2>
+      <p class="sub">QuickBooks has month-by-month detail from ${mn(P.months[0])}; everything before that was entered as one opening entry on Sep 30. The accounts in each line are listed underneath.</p>
+      <div style="overflow-x:auto"><table>
+        <tr><th></th>${st.profitMonths.map(x => `<th class="num">${mn(x.month)}</th>`).join('')}<th class="num">Together</th></tr>
+        ${rows.filter(([, f]) => st.profitMonths.some(x => Math.abs(f(x)) > 0.5)).map(([l, f, strong]) => `<tr><td>${strong ? `<b>${l}</b>` : l}</td>${st.profitMonths.map(x => `<td class="num">${usd(f(x))}</td>`).join('')}<td class="num">${usd(st.profitMonths.reduce((t, x) => t + f(x), 0))}</td></tr>`).join('')}
+        <tr><td><b>Profit</b></td>${st.profitMonths.map(x => `<td class="num"><b class="${x.net < 0 ? 'bad' : ''}">${usd(x.net)}</b></td>`).join('')}<td class="num"><b class="${P.net < 0 ? 'bad' : ''}">${usd(P.net)}</b></td></tr>
+        <tr><td class="sub">Margin</td>${st.profitMonths.map(x => `<td class="num sub">${pctf(x.margin)}</td>`).join('')}<td class="num sub">${pctf(P.margin)}</td></tr>
+        <tr><td class="sub">Hauls</td>${st.profitMonths.map(x => `<td class="num sub">${x.hauls}</td>`).join('')}<td class="num sub">${P.hauls}</td></tr>
+      </table></div>
+      <details class="tbl"><summary>Which accounts are in each line</summary><table>
+        ${Object.keys(st.profitMonths[0].detail).map(k => { const acc = {}; st.profitMonths.forEach(x => x.detail[k].forEach(d => acc[d.account] = (acc[d.account] || 0) + d.amount)); const list = Object.entries(acc); return list.length ? `<tr><td style="width:180px">${esc(P.per100.find(p => p.key === k)?.label || k)}</td><td>${list.map(([a, v]) => `${esc(a)} ${usd(v)}`).join(' · ')}</td></tr>` : ''; }).join('')}
+      </table></details>
+    </div>
+
+    <div class="card">
+      <h2>5. Docket vs. the books</h2>
+      <p class="sub">What Docket says we invoiced and collected, next to the income QuickBooks recorded. These should be close; a big gap means income isn't reaching the books, or Docket counts something QuickBooks doesn't.</p>
+      <div style="overflow-x:auto"><table>
+        <tr><th>Month</th><th class="num">Invoiced (Docket)</th><th class="num">· to Peerless</th><th class="num">Collected (Docket)</th><th class="num">Income (QuickBooks)</th><th class="num">Invoiced − booked</th></tr>
+        ${st.profitMonths.map(x => `<tr><td>${mn(x.month)}</td><td class="num">${usd(x.invoiced)}</td><td class="num">${usd(x.peerless)}</td><td class="num">${usd(x.collected)}</td><td class="num">${usd(x.income)}</td><td class="num ${x.invoiced - x.income > 500 ? 'bad' : ''}">${usd(x.invoiced - x.income)}</td></tr>`).join('')}
+      </table></div>
+      ${P.gap > 500 ? `<div class="note warn" style="margin-top:10px">⚠ ${usd(P.gap)} more was invoiced than booked over ${P.months.length} months. Peerless invoices account for ${usd(P.peerless)} of what Docket invoiced: check whether Peerless's payments reach this bank account and get booked as Services. If all of it is real income, profit for these months was about <b>${usd(P.netIfInvoiced)}</b>.</div>` : ''}
+    </div>`;
+  }
+  // 6. Cash and debt
+  if (C) {
+    const fl = C.flows;
+    h += `
+    <div class="card">
+      <h2>${P ? 6 : 2}. Cash and debt</h2>
+      <div class="grid tiles">
+        ${tile(usd(C.cash), 'Cash', `As of ${esc(C.asOf || '')}`)}
+        ${C.loans.map(l => tile(usd(l.amount), esc(l.label.replace(/^notes? payable\s*/i, '').replace(/[-–]\s*spfld$/i, '').trim() || l.label), 'Loan balance')).join('')}
+        ${C.equity != null ? tile(usd(C.equity), 'Equity (what the business is worth on paper)', C.assets ? `${usd(C.assets)} assets − ${usd(C.assets - C.equity)} owed` : '') : ''}
+      </div>
+      ${fl.length ? `<div style="overflow-x:auto"><table>
+        <tr><th>Month</th><th class="num">From the business</th><th class="num">Loan principal paid</th><th class="num">MMA Realty (related)</th><th class="num">Owner / opening entries</th><th class="num">Cash change</th></tr>
+        ${fl.map(f => `<tr><td>${mn(f.month)}${f.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(f.operating)}</td><td class="num">${usd(-f.loanPrincipal)}</td><td class="num">${usd(f.related)}</td><td class="num">${usd(f.owner)}</td><td class="num"><b class="${f.change < 0 ? 'bad' : ''}">${usd(f.change)}</b></td></tr>`).join('')}
+      </table></div>
+      <p class="sub" style="margin-top:8px">"From the business" is the month's profit; the books don't yet record customer balances or bills owed, so it's close to cash in and out.</p>` : ''}
+    </div>`;
+  }
+  return h;
+}
 
 function pnlSection(b) {
   if (!b) return `<div class="card"><h2>Profit and loss (QuickBooks)</h2><p class="sub">The full books: income, cost of goods sold, expenses and net income by month.</p>
@@ -739,6 +854,28 @@ function renderForecast() {
     <div class="note">The forecast gets better with more history. Upload every month back to January (or further) from Docket's "Sales by Invoice" and it will start using seasonality, like slower winters and busy spring cleanouts.</div>`;
 }
 
+let cmFilter = '', cmAll = false;
+function custMonthCard() {
+  const cm = D.customerMonthly; if (!cm?.rows.length) return '';
+  const q = cmFilter.toLowerCase();
+  const rows = cm.rows.filter(c => !q || c.customer.toLowerCase().includes(q));
+  const shown = cmAll || q ? rows : rows.slice(0, 25);
+  const max = Math.max(...cm.rows.flatMap(c => cm.months.map(m => c.values[m] || 0)), 1);
+  const cell = v => { if (!v) return '<td class="num" style="color:var(--muted)">·</td>'; const a = Math.min(0.55, 0.08 + 0.47 * Math.sqrt(Math.max(0, v) / max)); return `<td class="num" style="background:rgba(81,156,237,${a.toFixed(2)})">${usd(v)}</td>`; };
+  const rest = rows.slice(shown.length);
+  return `<div class="card"><h2>Revenue by customer, by month</h2>
+    <p class="sub">What each customer was invoiced each month (Docket, before sales tax). Darker = more. Sorted by total.</p>
+    <input id="cmq" placeholder="Find a customer" value="${esc(cmFilter)}" oninput="cmFilter=this.value;renderCustomers();const e=document.getElementById('cmq');e.focus();e.setSelectionRange(e.value.length,e.value.length)" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:7px 9px;margin-bottom:10px;width:260px">
+    <div style="overflow-x:auto"><table>
+      <tr><th>Customer</th>${cm.months.map(m => `<th class="num">${monthName(m)}</th>`).join('')}<th class="num">Total</th><th class="num">Share</th></tr>
+      ${shown.map(c => `<tr><td>${esc(c.customer)}${c.peerless ? '<span class="tag">Peerless</span>' : ''}</td>${cm.months.map(m => cell(c.values[m])).join('')}<td class="num"><b>${usd(c.total)}</b></td><td class="num">${(c.total / Object.values(cm.totals).reduce((t, v) => t + v, 0) * 100).toFixed(1)}%</td></tr>`).join('')}
+      ${rest.length ? `<tr><td class="sub">${rest.length} more customers</td>${cm.months.map(m => `<td class="num sub">${usd(rest.reduce((t, c) => t + (c.values[m] || 0), 0))}</td>`).join('')}<td class="num sub">${usd(rest.reduce((t, c) => t + c.total, 0))}</td><td></td></tr>` : ''}
+      ${!q ? `<tr><td><b>All customers</b></td>${cm.months.map(m => `<td class="num"><b>${usd(cm.totals[m])}</b></td>`).join('')}<td class="num"><b>${usd(Object.values(cm.totals).reduce((t, v) => t + v, 0))}</b></td><td></td></tr>` : ''}
+    </table></div>
+    ${!q && rows.length > 25 ? `<button class="btn" style="margin-top:10px" onclick="cmAll=!cmAll;renderCustomers()">${cmAll ? 'Show top 25' : `Show all ${rows.length}`}</button>` : ''}
+  </div>`;
+}
+
 function renderCustomers() {
   const c = D.customers, s = D.services, p = D.payments, e = D.expensesByCategory;
   const newMonths = Object.keys(c.newByMonth).sort().slice(-12);
@@ -752,6 +889,7 @@ function renderCustomers() {
       ${c.top.length ? `<table><tr><th>Customer</th><th class="num">Revenue</th><th class="num">Share</th><th class="num">Invoices</th><th class="num">Open balance</th><th>Last order</th></tr>
         ${c.top.map(x => `<tr><td>${esc(x.customer)}${x.intercompany ? '<span class="tag">Peerless</span>' : ''}</td><td class="num">${usd(x.revenue)}</td><td class="num">${c.totalRevenue12 ? Math.round(x.revenue / c.totalRevenue12 * 100) + '%' : '—'}</td><td class="num">${x.invoices}</td><td class="num">${x.open ? usdc(x.open) : '—'}</td><td>${esc(x.last)}</td></tr>`).join('')}</table>` : '<div class="empty">No data yet.</div>'}
     </div>
+    ${custMonthCard()}
     <div class="grid two">
       <div class="card"><h2>Services this year</h2><p class="sub">Count of each service on invoices. Hover for the average invoice when it's the main service.</p>
         ${hbars(s.map(x => ({ label: x.category, value: x.count, tip: `${x.category}: ${x.count}${x.avgTicket ? `<br>Average invoice ${usd(x.avgTicket)}` : ''}` })), { color: css('--s-revenue'), fmt: v => v.toLocaleString() })}</div>
