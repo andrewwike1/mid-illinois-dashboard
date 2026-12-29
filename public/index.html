@@ -700,7 +700,8 @@ function renderTonnage() {
         </form>
         <p class="sub" style="margin-top:8px">10-yard dumpsters use the 15-yard allowance. Change these when the landfill or your price changes.</p>
       </div>
-    </div>`;
+    </div>
+    ${docketSummaryCard('rentals-by-category', 'Rentals and tons by dumpster size', "Docket's Dumpster Rentals by Category report: every task by size, the tons dumped and what those rentals invoiced (rental charges only, not fees or overweight).")}`;
 }
 
 const TRUCK_TYPES = ['Fuel', 'Maintenance', 'Repair', 'Tires', 'Insurance', 'Registration & taxes', 'Loan payment', 'Driver pay', 'Dumpster repair', 'Other'];
@@ -937,6 +938,19 @@ function custMonthCard() {
   </div>`;
 }
 
+// Docket's own summary reports (Rentals by Category, Sales by Template), latest month first.
+function docketSummaryCard(kind, title, sub) {
+  const list = (D.docketSummaries || []).filter(x => x.kind === kind);
+  if (!list.length) return '';
+  const x = list[0], money = /total|subtotal|average$|invoice average/i;
+  const cell = (h, v) => /tons/i.test(h) ? Number(v).toFixed(2) : money.test(h) && !/count|tons/i.test(h) ? usdc(v) : Number(v).toLocaleString('en-US');
+  const totals = x.head.slice(1).map((h, j) => /average/i.test(h) ? null : x.rows.reduce((t, r) => t + (r[j + 1] || 0), 0));
+  return `<div class="card"><h2>${esc(title)} <span class="tag">Docket · ${esc(monthName(x.period, true))}</span></h2>${sub ? `<p class="sub">${sub}</p>` : ''}
+    <div style="overflow-x:auto"><table><tr>${x.head.map((h, j) => `<th${j ? ' class="num"' : ''}>${esc(h)}</th>`).join('')}</tr>
+      ${x.rows.map(r => `<tr><td>${esc(r[0])}</td>${r.slice(1).map((v, j) => `<td class="num">${cell(x.head[j + 1], v)}</td>`).join('')}</tr>`).join('')}
+      ${x.rows.length > 1 ? `<tr><td><b>Total</b></td>${totals.map((v, j) => `<td class="num"><b>${v == null ? '' : cell(x.head[j + 1], v)}</b></td>`).join('')}</tr>` : ''}
+    </table></div>${list.length > 1 ? `<p class="sub" style="margin-top:8px">Also loaded: ${list.slice(1).map(y => esc(monthName(y.period, true))).join(', ')}.</p>` : ''}</div>`;
+}
 function renderCustomers() {
   const c = D.customers, s = D.services, p = D.payments, e = D.expensesByCategory;
   const newMonths = Object.keys(c.newByMonth).sort().slice(-12);
@@ -951,6 +965,7 @@ function renderCustomers() {
         ${c.top.map(x => `<tr><td>${esc(x.customer)}${x.intercompany ? '<span class="tag">Peerless</span>' : ''}</td><td class="num">${usd(x.revenue)}</td><td class="num">${c.totalRevenue12 ? Math.round(x.revenue / c.totalRevenue12 * 100) + '%' : '—'}</td><td class="num">${x.invoices}</td><td class="num">${x.open ? usdc(x.open) : '—'}</td><td>${esc(x.last)}</td></tr>`).join('')}</table>` : '<div class="empty">No data yet.</div>'}
     </div>
     ${custMonthCard()}
+    ${docketSummaryCard('sales-by-template', 'Sales by dumpster template', "Docket's Sales by Template report. It only counts invoices built from a dumpster template, so it's smaller than total sales.")}
     <div class="grid two">
       <div class="card"><h2>Services this year</h2><p class="sub">Count of each service on invoices. Hover for the average invoice when it's the main service.</p>
         ${hbars(s.map(x => ({ label: x.category, value: x.count, tip: `${x.category}: ${x.count}${x.avgTicket ? `<br>Average invoice ${usd(x.avgTicket)}` : ''}` })), { color: css('--s-revenue'), fmt: v => v.toLocaleString() })}</div>
@@ -979,6 +994,7 @@ function renderData() {
         <li><b>QuickBooks → Reports → Profit and Loss</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once QuickBooks is connected.)</li>
         <li><b>QuickBooks → Reports → A/R Aging Summary</b>: Export to Excel. (Skip once connected.)</li>
         <li><b>QuickBooks → Reports → Balance Sheet</b>: set the date, Export to Excel. (Skip once connected.)</li>
+        <li><b>Docket → Reports</b>: <i>Weight Tickets</i> (tons per customer), <i>Dumpster Rentals by Category</i>, <i>Sales by Template</i>, <i>Expenses</i>. Workbooks with several of these on separate sheets work too.</li>
         <li><b>Peerless's accountant's monthly P&amp;L workbook</b> (“Detailed P&amp;L Prior Year Comparison”). Only the dumpster sheet is read; the rest of Peerless's numbers are ignored.</li>
         <li><b>Tonnage log</b> or <b>Truck log</b> spreadsheets (templates on the Tonnage and Trucks pages).</li>
         <li><b>QuickBooks → Reports → Statement of Cash Flows</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once connected.)</li>
@@ -1032,7 +1048,7 @@ async function sendFiles(files) {
     location.hash = '#data';
     document.getElementById('up-results').innerHTML = j.results.map(x => x.error
       ? `<div class="bad">⚠ ${esc(x.file)}: ${esc(x.error)}</div>`
-      : `<div class="ok">✓ ${esc(x.file)}: ${esc(x.label)}, ${x.added} new, ${x.updated} updated${x.from ? ` (${esc(x.from)} to ${esc(x.to)})` : ''}</div>`).join('');
+      : `<div class="ok">✓ ${esc(x.file)}: ${esc(x.label)}, ${x.added} new, ${x.updated} updated${x.removed ? `, ${x.removed.length} no longer in Docket set aside (#${x.removed.map(esc).join(', #')})` : ''}${x.from ? ` (${esc(x.from)} to ${esc(x.to)})` : ''}</div>`).join('');
   } catch (err) { out.innerHTML = `<div class="bad">⚠ ${esc(err.message)}</div>`; }
 }
 async function qbo(action) {

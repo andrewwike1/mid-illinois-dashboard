@@ -254,6 +254,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
     industry: industryCompare(Object.values(db.invoices)),
     costs, tonnage, trucks, story, customerMonthly, sage,
+    docketSummaries: Object.values(db.summaries || {}).sort((x, y) => y.period.localeCompare(x.period)),
     uploads: db.uploads.slice(0, 20),
   };
 }

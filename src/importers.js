@@ -30,6 +30,11 @@ export function toNumber(v) {
 
 // Dates arrive as JS Dates (xlsx), Excel serials, ISO text or US m/d/yyyy text.
 export function toISODate(v) {
+  const d = toISODateRaw(v);
+  // Free text like a truck name can parse as an odd date ("0650-01-01"): keep only plausible years.
+  return d && d >= '2000-01-01' && d < '2100-01-01' ? d : null;
+}
+function toISODateRaw(v) {
   if (v == null || v === '') return null;
   // Local calendar date (on the server TZ is UTC, matching how SheetJS builds the Date).
   if (v instanceof Date && !isNaN(v)) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
@@ -40,6 +45,9 @@ export function toISODate(v) {
   const s = String(v).trim();
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  // "December 5, 2026 @ 7:37 PM" (Docket): take the calendar date as written, not shifted by time zone.
+  m = s.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/);
+  if (m) { const i = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[1].slice(0, 3).toLowerCase()); if (i >= 0) return `${m[3]}-${String(i + 1).padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
   m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
   if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
   const d = new Date(s);
@@ -111,7 +119,8 @@ function parseDocketSales(rows) {
     const date = toISODate(r[c.date]);
     if (!number || !date) return null;
     return {
-      key: norm(r[c.id]) || number, number, date,
+      // Keyed by invoice number, the one ID every Docket export and workbook shares.
+      key: number, docketId: norm(r[c.id]) || null, src: 'sales', number, date,
       customer: firstLine(r[c.client]) || 'Unknown',
       city: (String(r[c.addr] ?? '').split('\n')[1] || '').split(',')[0].trim() || null,
       lines: serviceLines(r[c.details]),
@@ -146,17 +155,23 @@ function parseDocketPayments(rows) {
   return { kind: 'docket-payments', label: 'Docket — Payments and Refunds', payments };
 }
 
+// Same expense from any file → same key; a second identical row in one file gets #2.
+export function expenseKey(date, cat, desc, amount, seen) {
+  const base = `${date}|${low(cat)}|${low(desc)}|${Math.round(amount * 100) / 100}`;
+  const n = (seen.get(base) || 0) + 1; seen.set(base, n);
+  return n > 1 ? `${base}#${n}` : base;
+}
 function parseDocketExpenses(rows) {
   const h = findHeader(rows, ['date', 'category', 'amount']);
   if (h < 0) return null;
   const { col, data } = records(rows, h);
   const c = { date: col('date'), cat: col('category'), desc: col('description'), by: col('created by'), amount: col('amount') };
+  const seen = new Map();
   const expenses = data.map(r => {
     const date = toISODate(r[c.date]);
     const amount = toNumber(r[c.amount]);
-    if (!date || !amount) return null;
-    const stamp = String(r[c.date] instanceof Date ? r[c.date].toISOString() : r[c.date]);
-    return { key: `${stamp}|${norm(r[c.cat])}|${norm(r[c.desc])}|${amount}`, date, category: norm(r[c.cat]) || 'Uncategorized', description: norm(r[c.desc]), amount };
+    if (!date || !amount || !norm(r[c.cat])) return null;
+    return { key: expenseKey(date, r[c.cat], r[c.desc], amount, seen), date, category: norm(r[c.cat]) || 'Uncategorized', description: norm(r[c.desc]), amount };
   }).filter(Boolean);
   return { kind: 'docket-expenses', label: 'Docket — Expenses', expenses };
 }
@@ -179,7 +194,7 @@ export function parseReconInvoiceRows(rows) {
     if (!number || !date || /^total$/i.test(number)) return null;
     const total = toNumber(r[c.total]), paid = toNumber(r[c.paid]);
     return {
-      key: number, number, date, customer: firstLine(r[c.client]) || 'Unknown', city: null,
+      key: number, src: 'recon', number, date, customer: firstLine(r[c.client]) || 'Unknown', city: null,
       lines: serviceLines(String(r[c.details] ?? '').replace(/;\s*/g, '\n')),
       subtotal: total, convenienceFee: 0, fuelSurcharge: 0, tax: 0,
       total, paid, balance: Math.round((total - paid) * 100) / 100,
@@ -189,7 +204,7 @@ export function parseReconInvoiceRows(rows) {
 }
 
 function parseReconciliation(sheets) {
-  const ytd = sheets.find(s => /ytd invoice detail/i.test(s.name));
+  const ytd = sheets.find(s => /invoice detail/i.test(s.name));
   const invoices = ytd && parseReconInvoiceRows(ytd.rows);
   if (!invoices) return null;
   return { kind: 'docket-invoices', label: 'Docket — Reconciliation workbook (invoices)', invoices };
@@ -469,17 +484,86 @@ function parseSageDivision(sheets) {
   return sage ? { kind: 'sage-div70', label: 'Peerless books (Sage) — dumpster division', sage } : null;
 }
 
+// ── Docket: Weight Tickets report (one row per dump, with the client and task) ──
+function parseDocketWeights(rows) {
+  const h = findHeader(rows, ['date', 'total tons', 'client']);
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const pick = (...n) => n.map(col).find(i => i >= 0) ?? -1;
+  const c = { date: col('date'), tons: col('total tons'), client: col('client'), task: pick('task number', 'task #', 'task'), ticket: pick('ticket number', 'ticket #'),
+    loc: col('dump location'), cost: pick('dump expense', 'dump expense ($)'), allow: pick('weight allowance', 'allowance (tons)', 'allowance') };
+  const tonnage = data.map(r => {
+    const task = norm(r[c.task]).replace(/\.0$/, ''), ticketNo = norm(r[c.ticket]);
+    const t = cleanTonnage({ date: r[c.date], tons: r[c.tons], customer: r[c.client], ticket: ticketNo || (task ? `Docket task ${task}` : ''), note: c.loc >= 0 ? r[c.loc] : '' });
+    if (!t) return null;
+    const cost = toNumber(c.cost >= 0 ? r[c.cost] : 0), allowance = toNumber(c.allow >= 0 ? r[c.allow] : 0);
+    // Docket's weight allowance gives the can size: 2 t is a 15-yard, 3 t a 20-yard.
+    return { ...t, size: t.size || (allowance === 3 ? 20 : allowance === 2 ? 15 : null), task: task || null, cost: cost || null, allowance: allowance || null, source: 'docket' };
+  }).filter(Boolean);
+  return tonnage.length ? { kind: 'docket-weights', label: 'Docket — Weight Tickets', tonnage } : null;
+}
+
+// ── Docket summary reports: Dumpster Rentals by Category, Sales by Template ──
+// The month comes from the title ("December 2026"), a date range in the title, or the file name
+// ("..._1212026_12312026.csv" = 12/1/2026–12/31/2026).
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+export function periodOf(text, filename) {
+  const t = low(text);
+  let m = t.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})/);
+  if (m) return `${m[2]}-${String(MONTH_NAMES.indexOf(m[1]) + 1).padStart(2, '0')}`;
+  m = t.match(/\((\d{1,2})\/\d{1,2}[–-]\d{1,2}\/\d{1,2}\/(\d{4})\)/);
+  if (m) return `${m[2]}-${m[1].padStart(2, '0')}`;
+  m = String(filename).match(/_(\d{1,2})(\d{1,2})(\d{4})_\d+/);
+  if (m) { const a = String(filename).match(/_(\d+)_\d+/)[1]; const y = a.slice(-4), md = a.slice(0, -4);
+    const mo = md.length >= 3 && +md.slice(0, 2) <= 12 && +md.slice(2) >= 1 ? md.slice(0, 2) : md.slice(0, 1);
+    return `${y}-${mo.padStart(2, '0')}`; }
+  return null;
+}
+function parseDocketSummary(rows, filename) {
+  const top = rows.slice(0, 3).flat().filter(Boolean).map(String).join(' ');
+  const cat = findHeader(rows, ['category', 'drop off', 'pick up', 'total count', 'total tons']);
+  const tpl = findHeader(rows, ['invoice activities name', 'count', 'total amount']);
+  const h = cat >= 0 ? cat : tpl;
+  if (h < 0) return null;
+  const { col, data } = records(rows, h);
+  const head = rows[h].map(norm);
+  const body = data.filter(r => norm(r[0]) && !/^(total|grand total|note|invoice total here)/i.test(norm(r[0])) && r.slice(1).some(v => typeof v === 'number' || /^[\d.,$-]+$/.test(norm(v))))
+    .map(r => [norm(r[0]), ...r.slice(1, head.length).map(v => toNumber(v))]);
+  if (!body.length) return null;
+  const kind = cat >= 0 ? 'rentals-by-category' : 'sales-by-template';
+  const period = periodOf(top, filename) || new Date().toISOString().slice(0, 7);
+  return { kind: `docket-${kind}`, label: cat >= 0 ? 'Docket — Dumpster Rentals by Category' : 'Docket — Sales by Template',
+    summary: { key: `${kind}|${period}`, kind, period, head, rows: body } };
+}
+
+function parseSheet(rows, filename) {
+  const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
+  return parseDocketWeights(rows) || parseTonnageLog(rows) || parseTruckLog(rows) || parseDocketSummary(rows, filename)
+    || parseQboPnl(rows, top) || parseQboBalance(rows, top) || parseQboCashFlow(rows, top) || parseQboAging(rows, top)
+    || parseDocketSales(rows) || parseDocketPayments(rows) || parseDocketExpenses(rows);
+}
+
 export function parseUpload(buffer, filename) {
   const sheets = readWorkbook(buffer, filename);
-  const recon = parseReconciliation(sheets);
-  if (recon) return recon;
   const sage = parseSageDivision(sheets);
   if (sage) return sage;
-  for (const { rows } of sheets) {
-    const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
-    const found = parseTonnageLog(rows) || parseTruckLog(rows) || parseQboPnl(rows, top) || parseQboBalance(rows, top) || parseQboCashFlow(rows, top) || parseQboAging(rows, top)
-      || parseDocketSales(rows) || parseDocketPayments(rows) || parseDocketExpenses(rows);
-    if (found) return found;
+  // A workbook can hold several reports (one per sheet): read every sheet and combine them.
+  const found = [];
+  const recon = parseReconciliation(sheets);
+  if (recon) found.push(recon);
+  for (const s of sheets) {
+    if (recon && /invoice detail/i.test(s.name)) continue;
+    // Reconciliation extras (payments by method, A/R lists) repeat what the Docket exports carry.
+    if (recon) continue;
+    const f = parseSheet(s.rows, filename);
+    if (f) found.push(f);
   }
-  return null;
+  if (!found.length) return null;
+  if (found.length === 1) return found[0];
+  const out = { kind: found.map(f => f.kind).join('+'), label: found.map(f => f.label).join(' + ') };
+  for (const f of found) for (const k of ['invoices', 'payments', 'expenses', 'tonnage', 'truckLog']) if (f[k]) out[k] = [...(out[k] || []), ...f[k]];
+  const sums = found.filter(f => f.summary).map(f => f.summary);
+  if (sums.length) out.summaries = sums;
+  for (const f of found) for (const k of ['pnl', 'balance', 'cashflow', 'aging']) if (f[k]) out[k] = f[k];
+  return out;
 }
