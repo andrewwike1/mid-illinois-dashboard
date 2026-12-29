@@ -64,26 +64,59 @@
   .x { background:none; border:none; color:var(--muted); cursor:pointer; font-size:14px; padding:0 4px; } .x:hover { color:var(--bad); }
   th.sort { cursor:pointer; user-select:none; } th.sort:hover { color:var(--text); }
   .empty { color:var(--muted); font-size:13px; padding:8px 0; }
+  /* "More" menu */
+  details.more { position:relative; }
+  details.more summary { list-style:none; cursor:pointer; color:var(--text2); padding:7px 12px; border-radius:7px; font-size:13px; font-weight:600; }
+  details.more summary::-webkit-details-marker { display:none; }
+  details.more summary.active { background:var(--accent); color:#fff; }
+  .more-menu { position:absolute; right:0; top:36px; background:#081428; border:1px solid var(--border); border-radius:10px; padding:6px; min-width:200px; display:flex; flex-direction:column; box-shadow:0 10px 30px #0008; z-index:20; }
+  .more-menu a { padding:8px 12px; }
+  /* Summary page */
+  .sc-head h1 { font-size:24px; margin:4px 0 2px; letter-spacing:-0.3px; }
+  .sc-asof { color:var(--muted); font-size:12px; margin-bottom:16px; }
+  .sc-tiles .tile .v { font-size:30px; }
+  .sc-tiles .tile .l { font-size:13px; color:var(--text); font-weight:600; }
+  .sc-tiles .tile .n { font-size:12px; color:var(--text2); }
+  .sc-h { font-size:16px; margin-bottom:10px; } .sc-h.g { color:var(--good); } .sc-h.w { color:var(--warn); }
+  .sc-item { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--grid); }
+  .sc-item:first-of-type { border-top:none; }
+  .sc-icon { flex:0 0 24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:13px; }
+  .sc-icon.g { background:#0aac2333; color:var(--good); } .sc-icon.w { background:#fbb31533; color:var(--warn); }
+  .sc-t { font-weight:700; font-size:14px; } .sc-d { color:var(--text2); font-size:13px; line-height:1.5; margin-top:2px; }
+  .sc-link { font-size:12px; color:var(--muted); text-decoration:none; } .sc-link:hover { color:var(--text); }
+  .haulbar { display:flex; height:44px; border-radius:8px; overflow:hidden; gap:2px; margin:6px 0 12px; }
+  .haulbar div { display:flex; align-items:center; justify-content:center; min-width:3px; }
+  .haulbar span { font-size:11.5px; font-weight:700; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:0 6px; }
+  .haul-legend { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:6px 16px; font-size:12.5px; }
+  .haul-legend div { display:flex; align-items:center; gap:8px; } .haul-legend span { color:var(--text2); flex:1; } .haul-legend i { width:10px; height:10px; border-radius:2px; flex:0 0 10px; }
+  table.sc-fin td { font-size:13.5px; padding:9px 8px; }
+  @media print { header { display:none; } body { background:#0b1a33; -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
 </style>
 </head>
 <body>
 <header>
   <div class="logo">Mid-Illinois <span>Dumpster</span></div>
   <nav id="nav">
-    <a href="#overview">Overview</a>
+    <a href="#summary">Summary</a>
     <a href="#books">Financials</a>
-    <a href="#ar">A/R</a>
-    <a href="#forecast">Forecast</a>
-    <a href="#customers">Customers &amp; Services</a>
-    <a href="#costs">Operating costs</a>
+    <a href="#customers">Customers</a>
     <a href="#tonnage">Tonnage</a>
     <a href="#trucks">Trucks</a>
-    <a href="#industry">vs Industry</a>
-    <a href="#data">Data</a>
+    <details class="more" id="more"><summary>More ▾</summary>
+      <div class="more-menu">
+        <a href="#overview">Sales &amp; collections</a>
+        <a href="#ar">A/R aging</a>
+        <a href="#forecast">Forecast</a>
+        <a href="#costs">Operating costs</a>
+        <a href="#industry">vs Industry</a>
+        <a href="#data">Data &amp; uploads</a>
+      </div>
+    </details>
   </nav>
   <div class="hdr-right"><span id="asof"></span><a href="/logout">Sign out</a></div>
 </header>
 <main>
+  <section class="page" id="p-summary"></section>
   <section class="page" id="p-overview"></section>
   <section class="page" id="p-books"></section>
   <section class="page" id="p-costs"></section>
@@ -185,6 +218,76 @@ function coverageNote() {
   if (!c.invoiceMonths.length) return `<div class="note warn">⚠ No Docket invoices uploaded yet. Go to <a href="#data" style="color:#fff">Data</a> and upload Docket "Sales by Invoice" exports.</div>`;
   if (c.missingInvoiceMonths.length) return `<div class="note warn">⚠ Missing Docket invoices for ${c.missingInvoiceMonths.map(m => monthName(m)).join(', ')}. Those months show as "no data", and year-to-date totals leave them out. Upload them on the <a href="#data" style="color:#fff">Data</a> page.</div>`;
   return '';
+}
+
+// ── Summary: the one page to present from ──
+const PAGE_NAMES = { books: 'Financials', tonnage: 'Tonnage', ar: 'A/R', industry: 'vs Industry', customers: 'Customers', overview: 'Sales' };
+function renderSummary() {
+  const el = document.getElementById('p-summary'), s = D.summary;
+  if (!s) { el.innerHTML = `<div class="card"><div class="empty">Upload Docket and QuickBooks data on the Data page to see the summary.</div></div>`; return; }
+  const T = s.tiles, mn = m => monthName(m, true);
+  const day = iso => iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—';
+  const endOf = ym => { if (!ym) return '—'; const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+  const item = (x, good) => `
+    <div class="sc-item">
+      <div class="sc-icon ${good ? 'g' : 'w'}">${good ? '✓' : '!'}</div>
+      <div><div class="sc-t">${esc(x.title)}</div><div class="sc-d">${esc(x.detail)}</div>
+      ${x.link ? `<a class="sc-link" href="#${x.link}">${esc(PAGE_NAMES[x.link] || 'Details')} →</a>` : ''}</div>
+    </div>`;
+
+  // Where each haul's money goes: one bar, costs in slate (landfill in red, the biggest), profit in green.
+  let haul = '';
+  const H = s.perHaul;
+  if (H) {
+    const segs = [...H.parts.map((p, i) => ({ ...p, color: p.label === 'Landfill' ? 'var(--s-expense)' : ['#5d7cae', '#4b6797', '#7b95c0', '#3f5985', '#6886b8', '#536f9f', '#8aa1c8'][i % 7] })),
+      { label: 'Profit', amount: H.profit, color: H.profit >= 0 ? 'var(--good)' : 'var(--bad)' }].filter(x => x.amount > 0);
+    const tot = segs.reduce((t, x) => t + x.amount, 0);
+    haul = `
+    <div class="card">
+      <h2>Where the money from each haul goes</h2>
+      <p class="sub">Each haul brought in about <b style="color:var(--text)">${usd(H.revenue)}</b> on the books (${H.months.map(m => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month: 'long' })).join(' and ')}). This is where it went.</p>
+      <div class="haulbar">${segs.map(x => `<div style="flex:${x.amount};background:${x.color}" data-tip="<b>${esc(x.label)}</b><br>${usd(x.amount)} a haul · ${Math.round(x.amount / H.revenue * 100)}%">${x.amount / tot > 0.09 ? `<span>${esc(x.label)}</span>` : ''}</div>`).join('')}</div>
+      <div class="haul-legend">${segs.map(x => `<div><i style="background:${x.color}"></i><span>${esc(x.label)}</span><b>${usd(x.amount)}</b></div>`).join('')}</div>
+      ${s.breakEven?.breakEven ? `<p class="sub" style="margin:12px 0 0">The fixed bills (office, yard, interest, advertising) are about <b style="color:var(--text)">${usd(s.breakEven.fixedPerMonth)} a month</b>. After landfill, driver and truck, each haul leaves ${usd(s.breakEven.contribution)} toward them, so it takes <b style="color:var(--text)">${s.breakEven.breakEven} hauls a month</b> to break even. We're doing about ${Math.round(s.breakEven.haulsPerMonth)}.</p>` : ''}
+    </div>`;
+  }
+
+  const sm = s.sales;
+  const avg = T.sales?.avg;
+  el.innerHTML = `
+    <div class="sc-head">
+      <div><h1>Where we stand</h1>
+        <div class="sc-asof">Sales through ${day(s.asOf.sales)} · Books through ${endOf(s.asOf.books)} · Cash as of ${day(s.asOf.cash)}</div></div>
+    </div>
+    <div class="grid tiles sc-tiles">
+      ${T.sales ? tile(usd(T.sales.revenue), `Sales in ${mn(T.sales.month)}`, T.sales.prev ? `${T.sales.revenue >= T.sales.prev ? '▲' : '▼'} ${Math.abs(Math.round((T.sales.revenue / T.sales.prev - 1) * 100))}% from the month before` : '') : ''}
+      ${T.profit ? tile(`<span class="${T.profit.net < 0 ? 'bad' : ''}">${usd(T.profit.net)}</span>`, `Profit, ${T.profit.months.map(m => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month: 'short' })).join(' + ')}`, `$${Math.round(T.profit.margin)} of every $100 in sales`) : ''}
+      ${T.cash ? tile(usd(T.cash.cash), 'Cash in the bank', T.cash.months != null ? `About ${T.cash.months.toFixed(1)} months of bills and loan payments` : '') : ''}
+      ${T.owed ? tile(usd(T.owed.total), 'Customers owe us', T.owed.late ? `${usd(T.owed.late)} is over 30 days` : 'All current') : ''}
+    </div>
+    <div class="grid two">
+      <div class="card sc-list"><h2 class="sc-h g">What's working</h2>${s.good.length ? s.good.map(x => item(x, true)).join('') : '<div class="empty">Not enough data yet.</div>'}</div>
+      <div class="card sc-list"><h2 class="sc-h w">Needs attention</h2>${s.work.length ? s.work.map(x => item(x, false)).join('') : '<div class="empty">Nothing flagged.</div>'}</div>
+    </div>
+    ${haul}
+    <div class="grid two">
+      <div class="card"><h2>Sales by month</h2>
+        <p class="sub">What we invoiced in Docket.${sm.some(m => m.partial) ? ' The last month is so far.' : ''}</p>
+        ${columns({ cats: sm.map(m => ({ label: monthName(m.month) + (m.partial ? '*' : '') })), labelLast: true,
+          series: [{ color: css('--s-revenue'), values: sm.map(m => m.revenue) }],
+          fmtTip: i => { const m = sm[i]; return `<b>${mn(m.month)}${m.partial ? ' (so far)' : ''}</b><br>${usd(m.revenue)}${m.peerless ? `<br>of which Peerless ${usd(m.peerless)}` : ''}`; } })}
+      </div>
+      <div class="card"><h2>Financial position</h2>
+        <p class="sub">From the QuickBooks balance sheet.</p>
+        ${T.cash ? `<table class="sc-fin">
+          <tr><td>Cash in the bank</td><td class="num">${usd(T.cash.cash)}</td></tr>
+          <tr><td>Customers owe us</td><td class="num">${usd(T.owed?.total)}</td></tr>
+          <tr><td>Owed on loans</td><td class="num">${usd(T.cash.debt)}</td></tr>
+          <tr><td>Loan payments (principal + interest)</td><td class="num">${usd(T.cash.debtService)} / month</td></tr>
+          <tr class="total"><td>Equity (owned, after debts)</td><td class="num">${usd(T.cash.equity)}</td></tr>
+        </table>` : '<div class="empty">Upload the QuickBooks balance sheet.</div>'}
+      </div>
+    </div>`;
 }
 
 function renderOverview() {
@@ -1059,12 +1162,15 @@ async function qbo(action) {
 }
 
 // ── Routing & load ──
-const PAGES = { overview: renderOverview, costs: renderCosts, tonnage: renderTonnage, trucks: renderTrucks, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
+const PAGES = { summary: renderSummary, overview: renderOverview, costs: renderCosts, tonnage: renderTonnage, trucks: renderTrucks, industry: renderIndustry, books: renderBooks, ar: renderAR, forecast: renderForecast, customers: renderCustomers, data: renderData };
 function show() {
-  const page = (location.hash || '#overview').slice(1);
-  const p = PAGES[page] ? page : 'overview';
+  const page = (location.hash || '#summary').slice(1);
+  const p = PAGES[page] ? page : 'summary';
+  document.getElementById('more').open = false;
   document.querySelectorAll('section.page').forEach(s => s.classList.toggle('active', s.id === 'p-' + p));
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + p));
+  document.querySelector('#more summary').classList.toggle('active', !!document.querySelector('.more-menu a.active'));
+  scrollTo(0, 0);
   if (D) PAGES[p]();
 }
 async function load() {

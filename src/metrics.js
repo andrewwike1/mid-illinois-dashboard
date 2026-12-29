@@ -78,6 +78,96 @@ export function sageBooks(sage, pnl, monthly) {
   };
 }
 
+// ── Summary page: where we stand, where each haul's money goes, what's working, what needs work ──
+// Plain rules over figures computed elsewhere, so the page rewrites itself as data arrives.
+function scorecard(d, invoices) {
+  const P = d.story?.profit, C = d.story?.cash, S = d.story?.sales, L = d.tonnage?.landfill, R = d.tonnage?.rates;
+  const usd0 = v => (v < 0 ? '−$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
+  const mname = m => new Date(m + '-15T12:00:00Z').toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
+  const good = [], work = [];
+  const add = (list, rank, title, detail, link) => list.push({ rank, title, detail, link });
+
+  // Volume vs break-even
+  const be = P?.breakEvenHauls;
+  if (be?.breakEven && be.haulsPerMonth) {
+    const over = Math.round(be.haulsPerMonth - be.breakEven);
+    if (over >= be.breakEven * 0.1) add(good, 1, 'Enough work to make money', `About ${Math.round(be.haulsPerMonth)} hauls a month; ${be.breakEven} cover all the bills. Every haul past that leaves about ${usd0(be.contribution)}.`, 'books');
+    else add(work, 1, 'Barely above break-even', `About ${Math.round(be.haulsPerMonth)} hauls a month against ${be.breakEven} needed to cover the bills.`, 'books');
+  }
+  // Margin
+  if (P?.margin != null) {
+    const per100 = Math.round(P.margin);
+    if (P.margin >= 10) add(good, 2, 'Healthy profit', `${usd0(per100)} of every $100 is profit (${P.months.map(mname).join(' and ')}).`, 'books');
+    else add(work, 2, 'Profit is thin', `Only ${usd0(per100)} of every $100 is left as profit (${P.months.map(mname).join(' and ')}): about ${usd0(P.perHaul?.net || 0)} a haul. Small savings or price changes move this a lot.`, 'books');
+  }
+  // Cash cushion and debt
+  if (C?.monthsCovered != null && C.monthsCovered < 3) add(work, 2.5, 'Small cash cushion', `${usd0(C.cash)} in the bank covers about ${C.monthsCovered.toFixed(1)} months of costs and loan payments. Loan payments run about ${usd0(C.debtServicePerMonth)} a month and will rise once the new truck loan starts.`, 'books');
+  // Landfill
+  const lf = P?.per100?.find(x => x.key === 'landfill');
+  if (lf && lf.per100 >= 30) {
+    const eff = L?.effectivePerTon, quoted = R?.landfillPerTon;
+    add(work, 3, 'Landfill is the biggest cost', `${usd0(lf.per100)} of every $100 goes to the landfill.${eff && quoted && eff > quoted * 1.04 ? ` We're paying about $${eff.toFixed(2)} a ton against the $${quoted} quoted: worth checking the WM bills.` : ''}`, 'tonnage');
+  }
+  // Missed overweight fees
+  if (L?.gapValue > 500) add(work, 4, 'Overweight fees being missed', `${L.gapLoads} heavy loads since ${mname(L.from.slice(0, 7))} had no overweight charge: about ${usd0(L.gapValue)} not billed.`, 'tonnage');
+  // Collections
+  const ar = d.ar, k = d.kpis;
+  if (k?.dso != null && k.dso <= 30) add(good, 5, 'Most customers pay quickly', `Typically we're paid ${k.dso} days after invoicing.`, 'ar');
+  if (ar?.total > 0) {
+    const late = r2(ar.d31_60 + ar.d61_90 + ar.d90), share = late / ar.total;
+    if (late > 2000 && share > 0.3) add(work, 5, 'Late invoices to chase', `${usd0(late)} of the ${usd0(ar.total)} customers owe is more than 30 days old.${(() => { const big = (ar.customers || []).map(c => ({ c: c.customer, v: c.d31_60 + c.d61_90 + c.d90 })).filter(x => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 2); return big.length ? ` Largest: ${big.map(x => `${x.c} ${usd0(x.v)}`).join(', ')}.` : ''; })()}`, 'ar');
+  }
+  // Pricing vs the market
+  const p15 = d.industry?.pricing?.find(x => x.size === 15);
+  const band = p15?.midwest?.['7'];
+  if (p15?.median && band) {
+    if (p15.median >= band[0]) add(good, 6, 'Prices in line with the market', `Our typical 15-yard rental is ${usd0(p15.median)}; Midwest companies charge ${usd0(band[0])}–${usd0(band[1])} for a week.`, 'industry');
+    else add(work, 6, 'Priced below the market', `Our typical 15-yard rental is ${usd0(p15.median)}; Midwest companies charge ${usd0(band[0])}–${usd0(band[1])} for a week.`, 'industry');
+  }
+  // Repeat customers
+  const cu = d.customers;
+  if (cu?.count12 >= 20 && cu.repeat / cu.count12 >= 0.3) add(good, 7, 'Customers come back', `${Math.round(cu.repeat / cu.count12 * 100)}% of our ${cu.count12} customers have ordered more than once.`, 'customers');
+  // Sales trend: last 3 full months vs the 3 before
+  // The first month of data is often incomplete, so it's left out of the comparison.
+  const full = (S?.months || []).filter(m => !m.partial).slice(1);
+  if (full.length >= 4) {
+    const recent = full.slice(-3), before = full.slice(-6, -3);
+    const a = recent.reduce((t, m) => t + m.revenue, 0) / recent.length, b = before.reduce((t, m) => t + m.revenue, 0) / before.length;
+    const ch = a / b - 1;
+    if (ch >= -0.1) add(good, 8, ch > 0.1 ? 'Sales are growing' : 'Sales are steady', `About ${usd0(a)} a month over ${recent.map(m => mname(m.month)).join(', ')}${ch > 0.1 ? `, up ${Math.round(ch * 100)}%` : ''}.`, 'overview');
+    else add(work, 8, 'Sales are slowing', `About ${usd0(a)} a month over ${recent.map(m => mname(m.month)).join(', ')}, down ${Math.round(-ch * 100)}% from the three months before.`, 'overview');
+  }
+  // New customers
+  const nb = cu?.newByMonth || {}, nm = Object.keys(nb).sort().filter(m => full.some(f => f.month === m));
+  if (nm.length >= 4) {
+    const first = nm.slice(0, 3).reduce((t, m) => t + nb[m], 0) / 3, last3 = nm.slice(-3).reduce((t, m) => t + nb[m], 0) / 3;
+    if (last3 < first * 0.8) add(work, 9, 'Fewer new customers', `About ${Math.round(last3)} new customers a month lately, down from ${Math.round(first)} in ${mname(nm[0])}–${mname(nm[2])}. Part of that is the season.`, 'customers');
+  }
+
+  // Where each haul's money goes (books, clean months)
+  const ph = P?.perHaul;
+  const perHaul = ph ? {
+    revenue: ph.revenueBooks, months: P.months,
+    parts: [['Landfill', ph.landfill], ['Driver pay', ph.driver], ['Truck', ph.truck], ['Office pay', ph.office], ['Yard rent & utilities', ph.facility],
+      ['Loan interest', ph.interest], ['Advertising', ph.marketing], ['Everything else', (ph.jobs || 0) + (ph.other || 0)]].map(([label, amount]) => ({ label, amount: r2(amount || 0) })),
+    profit: ph.net,
+  } : null;
+
+  return {
+    asOf: { sales: invoices.map(i => i.date).sort().at(-1) || null, books: P?.months?.at(-1) || null, cash: C?.asOf || null },
+    tiles: {
+      sales: S?.last ? { month: S.last.month, revenue: S.last.revenue, avg: S.avg, prev: S.prev?.revenue ?? null } : null,
+      profit: P ? { months: P.months, net: P.net, margin: P.margin } : null,
+      cash: C ? { cash: C.cash, months: C.monthsCovered, debt: C.debt, debtService: C.debtServicePerMonth, equity: C.equity } : null,
+      owed: ar ? { total: ar.total, late: r2(ar.d31_60 + ar.d61_90 + ar.d90) } : null,
+    },
+    perHaul, breakEven: be || null,
+    sales: (S?.months || []).map(m => ({ month: m.month, revenue: m.revenue, peerless: m.peerless, partial: m.partial })),
+    good: good.sort((a, b) => a.rank - b.rank).slice(0, 5),
+    work: work.sort((a, b) => a.rank - b.rank).slice(0, 5),
+  };
+}
+
 export function computeDashboard(db, today = new Date().toISOString().slice(0, 10)) {
   const invoices = Object.values(db.invoices);
   const payments = Object.values(db.payments);
@@ -238,7 +328,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
   const sage = sageBooks(db.sage, booksPnl, monthly);
   const trucks = truckTracker(Object.values(db.truckLog || {}), Object.values(db.invoices), costs, today);
   const tonnage = tonnageTracker(Object.values(db.invoices), Object.values(db.tonnage || {}), rates(db.settings), costs, trucks);
-  return {
+  const out = {
     today, kpis, monthly, forecast, ar,
     services,
     customers: { top: custList.slice(0, 15), count12: custList.length, repeat, newByMonth, totalRevenue12: r2(totalRev12) },
@@ -257,6 +347,8 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     docketSummaries: Object.values(db.summaries || {}).sort((x, y) => y.period.localeCompare(x.period)),
     uploads: db.uploads.slice(0, 20),
   };
+  out.summary = scorecard(out, invoices);
+  return out;
 }
 
 // ── Industry comparison ──────────────────────────────────────────────
