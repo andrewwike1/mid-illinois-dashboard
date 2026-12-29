@@ -15,7 +15,7 @@ const FILE = path.join(DATA_DIR, 'store.json');
 
 let db = blank();
 function blank() {
-  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboBalance: null, qboCashFlow: null, qboLive: null, uploads: [], tonnage: {}, truckLog: {}, settings: {} };
+  return { invoices: {}, payments: {}, expenses: {}, qboPnl: null, qboAging: null, qboBalance: null, qboCashFlow: null, qboLive: null, uploads: [], tonnage: {}, truckLog: {}, settings: {}, sage: {} };
 }
 
 export async function loadStore() {
@@ -55,8 +55,9 @@ export async function applyImport(parsed, filename) {
   if (parsed.cashflow) db.qboCashFlow = { ...parsed.cashflow, source: 'upload', updatedAt: new Date().toISOString() };
   if (parsed.tonnage) merge('tonnage', parsed.tonnage);
   if (parsed.truckLog) merge('truckLog', parsed.truckLog);
+  if (parsed.sage) db.sage[parsed.sage.month] = { ...parsed.sage, updatedAt: new Date().toISOString() };
   if (parsed.aging) db.qboAging = { ...parsed.aging, source: 'upload', updatedAt: new Date().toISOString() };
-  const list = parsed.invoices || parsed.payments || parsed.expenses || parsed.tonnage || parsed.truckLog || [];
+  const list = parsed.invoices || parsed.payments || parsed.expenses || parsed.tonnage || parsed.truckLog || (parsed.sage ? [{ date: parsed.sage.periodEnd }] : []);
   const dates = list.map(r => r.date).filter(Boolean).sort();
   const entry = {
     at: new Date().toISOString(), file: String(filename).slice(0, 120), kind: parsed.kind, label: parsed.label,

@@ -429,10 +429,52 @@ function parseTruckLog(rows) {
   return truckLog.length ? { kind: 'truck-log', label: 'Truck log', truckLog } : null;
 }
 
+// ── Peerless's Sage books: the dumpster division (dept 70) income statement ──
+// The accountant's monthly "Detailed P&L Prior Year Comparison" workbook has a sheet per
+// department. Only the dumpster sheet is read; every other sheet is Peerless's own numbers
+// and is ignored, so none of it reaches this app.
+const SAGE_MONTH = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 };
+export function parseSageDivisionRows(rows, sheetName = '') {
+  const top = rows.slice(0, 12).flat().map(String).join(' ');
+  if (!/dumpster/i.test(top + ' ' + sheetName) || !/income statement/i.test(top)) return null;
+  const pe = top.match(/period ending\s+([a-z]+)\s+(\d{1,2}),\s*(\d{4})/i);
+  if (!pe || !SAGE_MONTH[pe[1].toLowerCase()]) return null;
+  const month = `${pe[3]}-${String(SAGE_MONTH[pe[1].toLowerCase()]).padStart(2, '0')}`;
+  const periodEnd = `${month}-${String(pe[2]).padStart(2, '0')}`;
+  const h = rows.findIndex(r => r && low(r[2]) === 'ptd' && rows[0] !== r);
+  if (h < 0) return null;
+  const head = rows[h].map(low), ptdC = head.indexOf('ptd'), ytdC = head.indexOf('ytd');
+  if (ptdC < 0 || ytdC < 0) return null;
+  const lines = [], totals = {};
+  let section = 'revenue';
+  const TOT = { 'total revenue': 'revenue', 'total cost of sales': 'cos', 'gross profit': 'grossProfit', 'total operating expenses': 'opex', 'net income/loss': 'netIncome', 'net income': 'netIncome' };
+  for (const r of rows.slice(h)) {
+    const acct = norm(r?.[0]), label = norm(r?.[1]), l = label.toLowerCase();
+    if (acct.toLowerCase() === 'check') break;
+    if (/^revenue$/.test(l)) { section = 'revenue'; continue; }
+    if (/^cost of sales$/.test(l)) { section = 'cos'; continue; }
+    if (/^operating expenses$/.test(l)) { section = 'opex'; continue; }
+    if (TOT[l]) { totals[TOT[l]] = { ptd: toNumber(r[ptdC]) || 0, ytd: toNumber(r[ytdC]) || 0 }; continue; }
+    if (!/^\d{4}$/.test(acct)) continue;
+    const ptd = toNumber(r[ptdC]) || 0, ytd = toNumber(r[ytdC]) || 0;
+    if (!ptd && !ytd) continue;
+    lines.push({ section, account: acct, name: label, ptd, ytd });
+  }
+  if (totals.revenue == null || totals.netIncome == null) return null;
+  return { month, periodEnd, lines, totals };
+}
+function parseSageDivision(sheets) {
+  const sheet = sheets.find(s => /dumpster/i.test(s.name)) || sheets.find(s => parseSageDivisionRows(s.rows));
+  const sage = sheet && parseSageDivisionRows(sheet.rows, sheet.name);
+  return sage ? { kind: 'sage-div70', label: 'Peerless books (Sage) — dumpster division', sage } : null;
+}
+
 export function parseUpload(buffer, filename) {
   const sheets = readWorkbook(buffer, filename);
   const recon = parseReconciliation(sheets);
   if (recon) return recon;
+  const sage = parseSageDivision(sheets);
+  if (sage) return sage;
   for (const { rows } of sheets) {
     const top = rows.slice(0, 6).flat().filter(Boolean).map(String).join(' ');
     const found = parseTonnageLog(rows) || parseTruckLog(rows) || parseQboPnl(rows, top) || parseQboBalance(rows, top) || parseQboCashFlow(rows, top) || parseQboAging(rows, top)

@@ -55,7 +55,7 @@
   .drop.over { border-color:var(--accent); background:#d2263018; }
   .btn { background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  .ok { color:var(--good); } .bad { color:var(--bad); }
+  .ok { color:var(--good); } .bad { color:var(--bad); } .muted { color:var(--muted); }
   ol.steps { margin:6px 0 0 18px; padding:0; line-height:1.7; font-size:13px; color:var(--text2); }
   code { background:var(--surface2); padding:1px 5px; border-radius:4px; font-size:12px; }
   form.entry { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; align-items:end; }
@@ -221,12 +221,73 @@ function monthTable(months) {
 
 function renderBooks() {
   const el = document.getElementById('p-books');
-  el.innerHTML = storySection(D.story) + `
+  el.innerHTML = storySection(D.story) + sageSection(D.sage) + `
     <h3 style="margin:26px 0 10px;font-size:15px">The statements</h3>
     <details class="card"><summary style="cursor:pointer;font-weight:600">Profit and Loss, by month</summary><div style="margin-top:12px">${pnlSection(D.books)}</div></details>
     <details class="card"><summary style="cursor:pointer;font-weight:600">Balance Sheet</summary><div style="margin-top:12px">${balanceSection(D.booksBalance)}</div></details>
     <details class="card"><summary style="cursor:pointer;font-weight:600">Statement of Cash Flows</summary><div style="margin-top:12px">${cashFlowSection(D.booksCashFlow, D.booksBalance)}</div></details>`;
 }
+// ── Peerless's Sage books for the dumpster division (dept 70) ──
+function sageSection(sg) {
+  if (!sg) return `<div class="card"><h2>Peerless's books (Sage, division 70)</h2><div class="note">Upload the accountant's monthly “Detailed P&amp;L Prior Year Comparison” workbook on the <a href="#data" style="color:#fff">Data</a> page. Only the dumpster sheet is read.</div></div>`;
+  const ms = sg.months, L = sg.latest, last = ms.at(-1), prev = ms.at(-2);
+  const red = v => v == null ? '—' : `<span class="${v < 0 ? 'bad' : ''}">${usd(v)}</span>`;
+  const mn = m => monthName(m, true);
+  const pctf = v => v == null ? '—' : `${v.toFixed(1)}%`;
+  const ytdMargin = L.ytd.revenue ? L.ytd.netIncome / L.ytd.revenue * 100 : null;
+  let h = `
+    <h3 style="margin:26px 0 10px;font-size:15px">Peerless's books for the dumpster division</h3>
+    <div class="card">
+      <h2>What the accountant's books say <span class="tag">Sage · division 70 · through ${esc(L.periodEnd)}</span></h2>
+      <p class="sub">The official income statement Peerless's accountant keeps for the dumpster division. It includes overhead Peerless charges to the division (MMA rent, office labor, Peoria Rd building and utilities), so profit here is lower than on the QuickBooks books.</p>
+      <div class="grid tiles">
+        ${tile(usd(last.revenue), `Revenue, ${mn(last.month)}`, prev ? `${last.revenue >= prev.revenue ? '▲' : '▼'} ${Math.abs(Math.round((last.revenue / prev.revenue - 1) * 100))}% vs ${monthName(prev.month)}` : '')}
+        ${tile(red(last.netIncome), `Net income, ${mn(last.month)}`, `${pctf(last.margin)} of revenue`)}
+        ${tile(usd(L.ytd.revenue), `Revenue, year to date`, `Jan–${monthName(L.month)}`)}
+        ${tile(red(L.ytd.netIncome), 'Net income, year to date', `${pctf(ytdMargin)} of revenue`)}
+      </div>
+      ${legend([[css('--s-revenue'), 'Revenue'], [css('--text2'), 'Total costs']])}
+      ${columns({ cats: ms.map(m => ({ label: monthName(m.month) })),
+        series: [{ color: css('--s-revenue'), values: ms.map(m => m.revenue) }, { color: css('--text2'), values: ms.map(m => r2c(m.cos + m.opex)) }],
+        fmtTip: i => { const m = ms[i]; return `<b>${mn(m.month)}</b><br>Revenue ${usd(m.revenue)}<br>Costs ${usd(m.cos + m.opex)}<br>Net ${usd(m.netIncome)} (${pctf(m.margin)})`; } })}
+      <div style="overflow-x:auto"><table style="margin-top:10px">
+        <tr><th>Where the money went</th>${ms.map(m => `<th class="num">${monthName(m.month)}</th>`).join('')}<th class="num">Year to date</th></tr>
+        <tr><td><b>Revenue</b></td>${ms.map(m => `<td class="num"><b>${usd(m.revenue)}</b></td>`).join('')}<td class="num"><b>${usd(L.ytd.revenue)}</b></td></tr>
+        ${sg.groupNames.map(g => `<tr><td>${esc(g)}</td>${ms.map(m => `<td class="num">${m.groups[g] ? usd(m.groups[g]) : '—'}</td>`).join('')}<td class="num">${L.ytdGroups[g] ? usd(L.ytdGroups[g]) : '—'}</td></tr>`).join('')}
+        <tr><td><b>Net income</b></td>${ms.map(m => `<td class="num"><b>${red(m.netIncome)}</b></td>`).join('')}<td class="num"><b>${red(L.ytd.netIncome)}</b></td></tr>
+        <tr><td class="muted">Margin</td>${ms.map(m => `<td class="num muted">${pctf(m.margin)}</td>`).join('')}<td class="num muted">${pctf(ytdMargin)}</td></tr>
+      </table></div>
+      ${sg.earlier ? `<p class="sub" style="margin-top:8px">Before ${monthName(ms[0].month, true)} (Jan–${monthName(sg.earlier.through)}): revenue ${usd(sg.earlier.revenue)}, net income ${usd(sg.earlier.netIncome)}. Upload earlier months' workbooks to split those out.</p>` : ''}
+    </div>`;
+  // Three sets of numbers side by side
+  const anyQbo = ms.some(m => m.qboIncome != null);
+  h += `
+    <div class="card">
+      <h2>Do the three sets of numbers agree?</h2>
+      <p class="sub">Docket is what we invoiced. Sage is Peerless's accountant's books. QuickBooks is Mid Illinois's own books. Gaps of more than a few percent usually mean income or a bill landed in a different month, or is missing from one set.</p>
+      <div style="overflow-x:auto"><table>
+        <tr><th>Month</th><th class="num">Docket invoiced</th><th class="num">Sage revenue</th>${anyQbo ? '<th class="num">QuickBooks income</th>' : ''}<th class="num">Sage net</th>${anyQbo ? '<th class="num">QuickBooks net</th>' : ''}</tr>
+        ${ms.map(m => {
+          const gap = (a, b) => a != null && b ? ` <span class="muted" style="font-size:11px">${a - b >= 0 ? '+' : '−'}${Math.abs(Math.round((a / b - 1) * 100))}%</span>` : '';
+          return `<tr><td>${mn(m.month)}</td><td class="num">${usd(m.docketInvoiced)}</td><td class="num">${usd(m.revenue)}${gap(m.revenue, m.docketInvoiced)}</td>${anyQbo ? `<td class="num">${usd(m.qboIncome)}${gap(m.qboIncome, m.docketInvoiced)}</td>` : ''}<td class="num">${red(m.netIncome)}</td>${anyQbo ? `<td class="num">${red(m.qboNet)}</td>` : ''}</tr>`;
+        }).join('')}
+      </table></div>
+      <p class="sub" style="margin-top:8px">% = difference from Docket invoiced. QuickBooks months before Oct 2026 are one opening entry, so compare from October on.</p>
+    </div>`;
+  // Full line detail for the latest month
+  const secName = { revenue: 'Revenue', cos: 'Cost of sales', opex: 'Operating expenses' };
+  h += `
+    <details class="card"><summary style="cursor:pointer;font-weight:600">Sage income statement, every line — ${esc(mn(L.month))}</summary>
+      <div style="overflow-x:auto;margin-top:12px"><table>
+        <tr><th>Account</th><th class="num">${monthName(L.month)}</th><th class="num">Year to date</th></tr>
+        ${['revenue', 'cos', 'opex'].map(sec => `<tr><td colspan="3" style="font-weight:700;padding-top:12px">${secName[sec]}</td></tr>` +
+          L.lines.filter(l => l.section === sec).map(l => `<tr><td><span class="muted">${esc(l.account)}</span> ${esc(l.name)}</td><td class="num">${usdc(l.ptd)}</td><td class="num">${usdc(l.ytd)}</td></tr>`).join('')).join('')}
+        <tr><td><b>Net income</b></td><td class="num"><b>${usdc(last.netIncome)}</b></td><td class="num"><b>${usdc(L.ytd.netIncome)}</b></td></tr>
+      </table></div>
+    </details>`;
+  return h;
+}
+const r2c = v => Math.round(v * 100) / 100;
 const srcTag = x => `<span class="tag">${x.source === 'live' ? 'QuickBooks, live' : 'QuickBooks upload'}</span>`;
 
 // ── Financials: the story first, statements underneath ──
@@ -918,6 +979,7 @@ function renderData() {
         <li><b>QuickBooks → Reports → Profit and Loss</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once QuickBooks is connected.)</li>
         <li><b>QuickBooks → Reports → A/R Aging Summary</b>: Export to Excel. (Skip once connected.)</li>
         <li><b>QuickBooks → Reports → Balance Sheet</b>: set the date, Export to Excel. (Skip once connected.)</li>
+        <li><b>Peerless's accountant's monthly P&amp;L workbook</b> (“Detailed P&amp;L Prior Year Comparison”). Only the dumpster sheet is read; the rest of Peerless's numbers are ignored.</li>
         <li><b>Tonnage log</b> or <b>Truck log</b> spreadsheets (templates on the Tonnage and Trucks pages).</li>
         <li><b>QuickBooks → Reports → Statement of Cash Flows</b>: set the dates, <i>Display columns by: Months</i>, Export to Excel. (Skip once connected.)</li>
       </ol>

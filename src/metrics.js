@@ -20,6 +20,62 @@ const daysIn = ym => { const [y, m] = ym.split('-').map(Number); return new Date
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 const revenueOf = inv => inv.total - (inv.tax || 0);
 
+// ── Peerless's Sage books, dumpster division (dept 70) ──
+// The accountant's official numbers for the division, one income statement per month.
+// Includes overhead Peerless allocates to the division (MMA rent, office labor, Peoria Rd).
+const SAGE_GROUPS = [
+  ['Landfill & disposal', ['5700', '7350']],
+  ['Truck & vehicle', ['5035', '5033', '7030', '7031', '7095']],
+  ['Driver labor', ['6000', '6090', '6210', '6220', '6227']],
+  ['Office labor & benefits', ['9000', '7210', '7220', '7085', '7086', '7110', '7115']],
+  ['Rent, building & utilities', ['7178', '7176', '7029', '7280', '7268', '7270', '7260', '7263', '7265']],
+  ['Supplies', ['5600', '7170', '7172', '7250']],
+  ['Interest', ['7090']],
+  ['Marketing', ['7020', '7130', '7140', '7141', '7143']],
+];
+const sageGroup = acct => (SAGE_GROUPS.find(([, a]) => a.includes(acct)) || ['Other'])[0];
+export function sageBooks(sage, pnl, monthly) {
+  const months = Object.keys(sage || {}).sort();
+  if (!months.length) return null;
+  const byMonth = Object.fromEntries((monthly || []).map(m => [m.month, m]));
+  const groupsOf = (st, col) => {
+    const g = new Map();
+    for (const l of st.lines) if (l.section !== 'revenue') g.set(sageGroup(l.account), r2((g.get(sageGroup(l.account)) || 0) + l[col]));
+    return g;
+  };
+  const rows = months.map(m => {
+    const st = sage[m], t = st.totals, g = groupsOf(st, 'ptd');
+    const dk = byMonth[m];
+    return {
+      month: m, periodEnd: st.periodEnd,
+      revenue: t.revenue.ptd, cos: t.cos?.ptd ?? null, grossProfit: t.grossProfit?.ptd ?? null, opex: t.opex?.ptd ?? null, netIncome: t.netIncome.ptd,
+      margin: t.revenue.ptd ? r2(t.netIncome.ptd / t.revenue.ptd * 100) : null,
+      groups: Object.fromEntries(g),
+      docketInvoiced: dk?.revenue ?? null,
+      qboIncome: pnl?.totals?.income?.[m] ?? null, qboNet: pnl?.totals?.netIncome?.[m] ?? null,
+    };
+  });
+  const last = sage[months.at(-1)], first = sage[months[0]];
+  const groupNames = [...SAGE_GROUPS.map(g => g[0]), 'Other'].filter(n => rows.some(r => r.groups[n]) || groupsOf(last, 'ytd').get(n));
+  const ytdG = groupsOf(last, 'ytd');
+  // Months before the first statement we have, as one lump: first YTD less its PTD.
+  const earlier = first.totals.revenue.ytd - first.totals.revenue.ptd > 0.5 ? {
+    through: addMonths(months[0], -1),
+    revenue: r2(first.totals.revenue.ytd - first.totals.revenue.ptd),
+    netIncome: r2(first.totals.netIncome.ytd - first.totals.netIncome.ptd),
+  } : null;
+  return {
+    months: rows, groupNames, earlier,
+    latest: {
+      month: months.at(-1), periodEnd: last.periodEnd,
+      lines: last.lines,
+      ytd: Object.fromEntries(Object.entries(last.totals).map(([k, v]) => [k, v.ytd])),
+      ytdGroups: Object.fromEntries(ytdG),
+    },
+    updatedAt: last.updatedAt,
+  };
+}
+
 export function computeDashboard(db, today = new Date().toISOString().slice(0, 10)) {
   const invoices = Object.values(db.invoices);
   const payments = Object.values(db.payments);
@@ -177,6 +233,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
   const booksPnl = db.qboLive?.pnl || db.qboPnl, booksBs = db.qboLive?.balance || db.qboBalance, booksCf = db.qboLive?.cashflow || db.qboCashFlow;
   const story = financialStory({ monthly, invoices, payments, pnl: booksPnl, bs: booksBs, cf: booksCf, thisMonth });
   const customerMonthly = customerByMonth(invoices, months);
+  const sage = sageBooks(db.sage, booksPnl, monthly);
   const trucks = truckTracker(Object.values(db.truckLog || {}), Object.values(db.invoices), costs, today);
   const tonnage = tonnageTracker(Object.values(db.invoices), Object.values(db.tonnage || {}), rates(db.settings), costs, trucks);
   return {
@@ -194,7 +251,7 @@ export function computeDashboard(db, today = new Date().toISOString().slice(0, 1
     booksCashFlow: db.qboLive?.cashflow ? { ...db.qboLive.cashflow, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboCashFlow,
     booksAging: db.qboLive?.aging ? { ...db.qboLive.aging, source: 'live', updatedAt: db.qboLive.updatedAt } : db.qboAging,
     industry: industryCompare(Object.values(db.invoices)),
-    costs, tonnage, trucks, story, customerMonthly,
+    costs, tonnage, trucks, story, customerMonthly, sage,
     uploads: db.uploads.slice(0, 20),
   };
 }
