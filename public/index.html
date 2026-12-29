@@ -200,23 +200,23 @@ function renderOverview() {
       ${tile(usd(k.arTotal), 'Open A/R (Docket)', `${usd(k.arOver30)} over 30 days${k.dso != null ? ` · ${k.dso} days to collect` : ''}`)}
       ${tile(usd(k.forecastNext90), 'Forecast, next 3 months', f ? `±${f.spreadPct}% · see Forecast` : 'Needs a full month of data')}
       ${tile(usd(k.collectedMTD), 'Collected this month', '')}
-      ${tile(usd(k.expensesMTD), 'Expenses this month (Docket)', k.revenueMTD != null && k.expensesMTD != null ? `Operating profit ${usd(k.revenueMTD - k.expensesMTD)}` : '')}
+      ${tile(usd(k.expensesMTD), 'Expenses entered in Docket this month', 'Fuel, repairs and landfill fees only; payroll, loans and rent are in QuickBooks')}
       ${tile(usd(k.avgTicket90), 'Average invoice (90 days)', k.invoicesMTD != null ? `${k.invoicesMTD} invoices this month` : '')}
       ${tile(pct(k.intercompanyShare12), 'Revenue from Peerless', 'Last 12 months (intercompany)')}
     </div>
     <div class="card">
       <h2>Revenue, expenses and collections by month</h2>
       <p class="sub">From Docket. Revenue = invoice totals less sales tax, by invoice date. The current month is partial.</p>
-      ${legend([[css('--s-revenue'),'Revenue'],[css('--s-expense'),'Expenses'],[css('--s-collected'),'Collected']])}
+      ${legend([[css('--s-revenue'),'Revenue'],[css('--s-expense'),'Expenses entered in Docket'],[css('--s-collected'),'Collected']])}
       ${columns({ cats, labelLast:false,
         series: [ { color: css('--s-revenue'), values: months.map(m => m.revenue) }, { color: css('--s-expense'), values: months.map(m => m.expenses) }, { color: css('--s-collected'), values: months.map(m => m.collected) } ],
-        fmtTip: i => { const m = months[i]; return `<b>${monthName(m.month, true)}${m.partial ? ' (so far)' : ''}</b><br>Revenue ${usd(m.revenue)}<br>Expenses ${usd(m.expenses)}<br>Collected ${usd(m.collected)}${m.profit != null ? `<br>Operating profit ${usd(m.profit)}` : ''}`; } })}
+        fmtTip: i => { const m = months[i]; return `<b>${monthName(m.month, true)}${m.partial ? ' (so far)' : ''}</b><br>Revenue ${usd(m.revenue)}<br>Expenses entered in Docket ${usd(m.expenses)}<br>Collected ${usd(m.collected)}`; } })}
       <details class="tbl"><summary>Show as table</summary>${monthTable(months)}</details>
     </div>`;
 }
 function monthTable(months) {
-  return `<table><tr><th>Month</th><th class="num">Revenue</th><th class="num">Invoices</th><th class="num">From Peerless</th><th class="num">Collected</th><th class="num">Expenses</th><th class="num">Operating profit</th></tr>
-    ${months.map(m => `<tr><td>${monthName(m.month, true)}${m.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(m.revenue)}</td><td class="num">${m.invoices ?? '—'}</td><td class="num">${usd(m.intercompany)}</td><td class="num">${usd(m.collected)}</td><td class="num">${usd(m.expenses)}</td><td class="num">${usd(m.profit)}</td></tr>`).join('')}</table>`;
+  return `<table><tr><th>Month</th><th class="num">Revenue</th><th class="num">Invoices</th><th class="num">From Peerless</th><th class="num">Collected</th><th class="num">Expenses in Docket</th></tr>
+    ${months.map(m => `<tr><td>${monthName(m.month, true)}${m.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(m.revenue)}</td><td class="num">${m.invoices ?? '—'}</td><td class="num">${usd(m.intercompany)}</td><td class="num">${usd(m.collected)}</td><td class="num">${usd(m.expenses)}</td></tr>`).join('')}</table>`;
 }
 
 function renderBooks() {
