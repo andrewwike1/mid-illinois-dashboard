@@ -239,7 +239,7 @@ function sageSection(sg) {
     <h3 style="margin:26px 0 10px;font-size:15px">Peerless's books for the dumpster division</h3>
     <div class="card">
       <h2>What the accountant's books say <span class="tag">Sage · division 70 · through ${esc(L.periodEnd)}</span></h2>
-      <p class="sub">The official income statement Peerless's accountant keeps for the dumpster division. It includes overhead Peerless charges to the division (MMA rent, office labor, Peoria Rd building and utilities), so profit here is lower than on the QuickBooks books.</p>
+      <p class="sub">The official income statement Peerless's accountant keeps for the dumpster division. It includes overhead Peerless charges to the division (MMA rent, office labor, Peoria Rd building and utilities).</p>
       <div class="grid tiles">
         ${tile(usd(last.revenue), `Revenue, ${mn(last.month)}`, prev ? `${last.revenue >= prev.revenue ? '▲' : '▼'} ${Math.abs(Math.round((last.revenue / prev.revenue - 1) * 100))}% vs ${monthName(prev.month)}` : '')}
         ${tile(red(last.netIncome), `Net income, ${mn(last.month)}`, `${pctf(last.margin)} of revenue`)}
@@ -272,7 +272,7 @@ function sageSection(sg) {
           return `<tr><td>${mn(m.month)}</td><td class="num">${usd(m.docketInvoiced)}</td><td class="num">${usd(m.revenue)}${gap(m.revenue, m.docketInvoiced)}</td>${anyQbo ? `<td class="num">${usd(m.qboIncome)}${gap(m.qboIncome, m.docketInvoiced)}</td>` : ''}<td class="num">${red(m.netIncome)}</td>${anyQbo ? `<td class="num">${red(m.qboNet)}</td>` : ''}</tr>`;
         }).join('')}
       </table></div>
-      <p class="sub" style="margin-top:8px">% = difference from Docket invoiced. QuickBooks months before Oct 2026 are one opening entry, so compare from October on.</p>
+      <p class="sub" style="margin-top:8px">% = difference from Docket invoiced. QuickBooks is blank before October 2026: those months were entered as one opening entry.</p>
     </div>`;
   // Full line detail for the latest month
   const secName = { revenue: 'Revenue', cos: 'Cost of sales', opex: 'Operating expenses' };

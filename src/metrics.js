@@ -52,7 +52,9 @@ export function sageBooks(sage, pnl, monthly) {
       margin: t.revenue.ptd ? r2(t.netIncome.ptd / t.revenue.ptd * 100) : null,
       groups: Object.fromEntries(g),
       docketInvoiced: dk?.revenue ?? null,
-      qboIncome: pnl?.totals?.income?.[m] ?? null, qboNet: pnl?.totals?.netIncome?.[m] ?? null,
+      // QuickBooks months before BOOKS_CLEAN_FROM are one opening entry, not real months.
+      qboIncome: m >= BOOKS_CLEAN_FROM ? pnl?.totals?.income?.[m] ?? null : null,
+      qboNet: m >= BOOKS_CLEAN_FROM ? pnl?.totals?.netIncome?.[m] ?? null : null,
     };
   });
   const last = sage[months.at(-1)], first = sage[months[0]];
