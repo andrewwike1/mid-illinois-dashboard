@@ -392,10 +392,10 @@ function storySection(st) {
         ${C.equity != null ? tile(usd(C.equity), 'Equity (what the business is worth on paper)', C.assets ? `${usd(C.assets)} assets − ${usd(C.assets - C.equity)} owed` : '') : ''}
       </div>
       ${fl.length ? `<div style="overflow-x:auto"><table>
-        <tr><th>Month</th><th class="num">From the business</th><th class="num">Loan principal paid</th><th class="num">MMA Realty (related)</th><th class="num">Owner / opening entries</th><th class="num">Cash change</th></tr>
-        ${fl.map(f => `<tr><td>${mn(f.month)}${f.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(f.operating)}</td><td class="num">${usd(-f.loanPrincipal)}</td><td class="num">${usd(f.related)}</td><td class="num">${usd(f.owner)}</td><td class="num"><b class="${f.change < 0 ? 'bad' : ''}">${usd(f.change)}</b></td></tr>`).join('')}
+        <tr><th>Month</th><th class="num">From the business</th><th class="num">Loan payments (principal)</th>${fl.some(f => f.loanBorrowed) ? '<th class="num">New loans</th>' : ''}${fl.some(f => f.investing) ? '<th class="num">Equipment &amp; purchases</th>' : ''}<th class="num">MMA Realty (related)</th><th class="num">Owner / opening entries</th><th class="num">Cash change</th></tr>
+        ${fl.map(f => `<tr><td>${mn(f.month)}${f.partial ? ' <span class="tag">so far</span>' : ''}</td><td class="num">${usd(f.operating)}</td><td class="num">${usd(-f.loanPrincipal)}</td>${fl.some(x => x.loanBorrowed) ? `<td class="num">${usd(f.loanBorrowed || 0)}</td>` : ''}${fl.some(x => x.investing) ? `<td class="num">${usd(f.investing)}</td>` : ''}<td class="num">${usd(f.related)}</td><td class="num">${usd(f.owner)}</td><td class="num"><b class="${f.change < 0 ? 'bad' : ''}">${usd(f.change)}</b></td></tr>`).join('')}
       </table></div>
-      <p class="sub" style="margin-top:8px">"From the business" is the month's profit; the books don't yet record customer balances or bills owed, so it's close to cash in and out.</p>` : ''}
+      <p class="sub" style="margin-top:8px">"From the business" is the month's profit, adjusted for money customers still owe and wages not yet paid.</p>` : ''}
     </div>`;
   }
   return h;

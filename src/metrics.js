@@ -769,10 +769,13 @@ export function financialStory({ monthly, invoices, payments, pnl, bs, cf, thisM
     const months = (cf?.months || []).filter(m => m >= booksFrom);
     const flows = months.map(m => {
       const lines = (cf.lines || []).filter(l => l.section === 'financing');
-      const loanPaid = -lines.filter(l => /notes? payable|loan/i.test(l.label)).reduce((t, l) => t + val(l.values, m), 0);
+      // Repayments and new borrowing kept apart, so a new loan doesn't cancel out the payments.
+      const loanLines = lines.filter(l => /notes? payable|loan/i.test(l.label)).map(l => val(l.values, m));
+      const loanPaid = -loanLines.filter(v => v < 0).reduce((t, v) => t + v, 0);
+      const loanBorrowed = loanLines.filter(v => v > 0).reduce((t, v) => t + v, 0);
       const relatedFlow = lines.filter(l => /due to|due from/i.test(l.label)).reduce((t, l) => t + val(l.values, m), 0);
       const ownerFlow = lines.filter(l => /equity|owner|draw|contribution|distribution/i.test(l.label)).reduce((t, l) => t + val(l.values, m), 0);
-      return { month: m, operating: r2(val(cf.totals.operating, m)), loanPrincipal: r2(loanPaid), related: r2(relatedFlow), owner: r2(ownerFlow),
+      return { month: m, operating: r2(val(cf.totals.operating, m)), loanPrincipal: r2(loanPaid), loanBorrowed: r2(loanBorrowed), related: r2(relatedFlow), owner: r2(ownerFlow),
         investing: r2(val(cf.totals.investing, m)), change: r2(val(cf.totals.netChange, m)), partial: m >= thisMonth };
     });
     const fullFlows = flows.filter(f => !f.partial);
@@ -803,7 +806,7 @@ export function financialStory({ monthly, invoices, payments, pnl, bs, cf, thisM
   }
   const lastFlow = cash?.flows?.filter(f => !f.partial).at(-1);
   if (lastFlow && Math.abs(lastFlow.change) > 1000) {
-    const parts = [['the business itself', lastFlow.operating], ['loan principal', -lastFlow.loanPrincipal], ['MMA Realty (related party)', lastFlow.related], ['owner and opening-balance entries', lastFlow.owner], ['equipment', lastFlow.investing]]
+    const parts = [['the business itself', lastFlow.operating], ['loan payments', -lastFlow.loanPrincipal], ['new loans', lastFlow.loanBorrowed || 0], ['MMA Realty (related party)', lastFlow.related], ['owner and opening-balance entries', lastFlow.owner], ['equipment', lastFlow.investing]]
       .filter(([, v]) => Math.abs(v) > 100).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
     const say = ([l, v]) => l === 'the business itself' ? `the business itself ${v >= 0 ? 'brought in' : 'used'} ${usd0(Math.abs(v))}` : v < 0 ? `${usd0(-v)} went out to ${l}` : `${usd0(v)} came in from ${l}`;
     headline.push(`Cash ${lastFlow.change >= 0 ? 'rose' : 'fell'} ${usd0(Math.abs(lastFlow.change))} in ${mname(lastFlow.month)}: ${parts.map(say).join('; ')}.`);
